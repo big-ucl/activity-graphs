@@ -1,8 +1,18 @@
+from types import SimpleNamespace
+from typing import cast
+
 import pytest
 import torch
 
 from activitygraphs.config import LossConfig
-from activitygraphs.training.losses import _bpr_loss, _dense_bpr_loss, build_loss
+from activitygraphs.datasets.batch import UserBatch
+from activitygraphs.training.losses import (
+    _bpr_loss,
+    _dense_bpr_loss,
+    _rank_negative_weight,
+    _softmax_loss,
+    build_loss,
+)
 
 
 def test_bpr_zero_when_perfectly_ranked():
@@ -63,6 +73,96 @@ def test_hard_negatives_fall_back_to_every_unvisited_node_when_none_is_near():
 def test_bpr_selects_checkpoints_on_the_average_recall_at_the_budget():
     loss = build_loss(LossConfig(type="bpr"), max_recall_k=50)
     assert (loss.monitor, loss.monitor_mode) == ("val_avg_recall@50", "max")
+
+
+def test_softmax_selects_checkpoints_on_the_average_recall_at_the_budget():
+    loss = build_loss(LossConfig(type="softmax"), max_recall_k=50)
+    assert (loss.monitor, loss.monitor_mode) == ("val_avg_recall@50", "max")
+
+
+def _visits_batch(visited: torch.Tensor) -> UserBatch:
+    return cast(UserBatch, SimpleNamespace(visited=visited))
+
+
+class TestSoftmaxLoss:
+    def test_each_visit_competes_with_the_unvisited_nodes_alone(self):
+        logits = torch.tensor([[2.0, 1.0, 0.0, -1.0]])
+        visited = torch.tensor([[1.0, 1.0, 0.0, 0.0]])
+
+        loss = _softmax_loss(logits, _visits_batch(visited))
+        neg_logsumexp = torch.logsumexp(torch.tensor([0.0, -1.0]), dim=0)
+        expected = -torch.stack([
+            2.0 - torch.logaddexp(torch.tensor(2.0), neg_logsumexp),
+            1.0 - torch.logaddexp(torch.tensor(1.0), neg_logsumexp),
+        ]).mean()
+
+        assert loss == pytest.approx(float(expected), abs=1e-6)
+
+    def test_it_is_invariant_to_a_per_user_constant(self):
+        logits = torch.randn(2, 6)
+        visited = torch.tensor([[1.0, 0, 0, 1, 0, 0], [0, 1.0, 0, 0, 0, 0]])
+
+        shifted = logits + torch.tensor([[3.7], [-2.0]])
+
+        torch.testing.assert_close(
+            _softmax_loss(logits, _visits_batch(visited)), _softmax_loss(shifted, _visits_batch(visited))
+        )
+
+    def test_a_batch_without_a_visit_gives_a_zero_attached_to_the_logits(self):
+        logits = torch.zeros(2, 3, requires_grad=True)
+        loss = _softmax_loss(logits, _visits_batch(torch.zeros(2, 3)))
+
+        assert float(loss.detach()) == 0.0
+        assert loss.requires_grad
+
+
+class TestRankNegativeWeight:
+    def test_the_weight_falls_with_the_rank_among_the_unvisited_nodes(self):
+        scores = torch.tensor([[9.0, 1.0, 3.0, 2.0, 5.0]])
+        neg_mask = torch.tensor([[False, True, True, True, True]])
+
+        weight = _rank_negative_weight(scores, neg_mask, rank_scale=1.0, uniform_share=0.0)
+        rank_weight = torch.exp(-torch.tensor([3.0, 1.0, 2.0, 0.0]))
+
+        torch.testing.assert_close(weight[0, 1:], rank_weight / rank_weight.sum())
+        assert weight[0, 0] == 0.0
+
+    def test_a_uniform_share_of_one_is_uniform_over_the_unvisited_nodes(self):
+        scores = torch.randn(2, 4)
+        neg_mask = torch.tensor([[True, True, False, True], [True, False, False, False]])
+
+        weight = _rank_negative_weight(scores, neg_mask, rank_scale=50.0, uniform_share=1.0)
+
+        torch.testing.assert_close(weight, neg_mask.float() / neg_mask.sum(dim=1, keepdim=True))
+
+    def test_every_row_with_an_unvisited_node_sums_to_one(self):
+        scores = torch.randn(3, 6)
+        neg_mask = torch.rand(3, 6) > 0.3
+        neg_mask[0] = False
+        neg_mask[1, 0] = True
+
+        weight = _rank_negative_weight(scores, neg_mask, rank_scale=2.0, uniform_share=0.5)
+        row_sums = weight.sum(dim=1)
+
+        assert row_sums[0] == 0.0
+        torch.testing.assert_close(row_sums[1:], torch.ones(2))
+
+    def test_the_weight_carries_no_gradient(self):
+        scores = torch.randn(1, 4, requires_grad=True)
+        weight = _rank_negative_weight(scores, torch.ones(1, 4, dtype=torch.bool), rank_scale=2.0, uniform_share=0.5)
+
+        assert not weight.requires_grad
+
+
+def test_rank_bpr_draws_mostly_the_highest_scored_negatives():
+    """With every weight on rank 0, the loss is that of the positive against the highest-scored unvisited node."""
+    logits = torch.tensor([[1.0, 4.0, 0.0, -3.0]])
+    visited = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
+    loss = build_loss(LossConfig(type="bpr", neg_sampler="rank", rank_scale=1e-3, uniform_share=0.0), max_recall_k=3)
+
+    value = loss.loss_fn(logits, _visits_batch(visited), torch.Generator().manual_seed(0))
+
+    assert value == pytest.approx(float(-torch.nn.functional.logsigmoid(torch.tensor(-3.0))), abs=1e-5)
 
 
 def test_bce_selects_checkpoints_on_the_validation_bce():

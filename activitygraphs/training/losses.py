@@ -1,4 +1,4 @@
-"""Losses for per-user node-score: BCE and Pairwise ranking (BPR)."""
+"""Losses for per-user node-score: BCE, Pairwise ranking (BPR) and a softmax over the nodes."""
 
 from dataclasses import dataclass
 from typing import Literal, Protocol
@@ -35,6 +35,8 @@ def build_loss(cfg: LossConfig, max_recall_k: int) -> Loss:
         return _build_bce_loss()
     if cfg.type == "bpr":
         return _build_bpr_loss(cfg, max_recall_k)
+    if cfg.type == "softmax":
+        return _build_softmax_loss(max_recall_k)
 
     raise ValueError(f"Unknown loss type {cfg.type}")
 
@@ -64,8 +66,48 @@ def _build_bpr_loss(cfg: LossConfig, max_recall_k: int) -> Loss:
         near_home = batch.home_hops <= cfg.is_near_threshold
         return _bpr_loss(logits, batch.visited, cfg.n_pairs, near_home, generator)
 
-    loss_fn = _hard_neg_bpr_loss if cfg.neg_sampler == "hard" else _uniform_bpr_loss
-    return Loss(name="bpr", loss_fn=loss_fn, monitor=f"val_avg_recall@{max_recall_k}", monitor_mode="max")
+    def _rank_bpr_loss(
+        logits: torch.Tensor, batch: UserBatch, generator: torch.Generator | None = None
+    ) -> torch.Tensor:
+        pos_mask = batch.visited > 0.5
+        neg_weight = _rank_negative_weight(logits, ~pos_mask, cfg.rank_scale, cfg.uniform_share)
+        return _dense_bpr_loss(logits, pos_mask.float(), neg_weight, cfg.n_pairs, generator)
+
+    loss_fns = {"uniform": _uniform_bpr_loss, "hard": _hard_neg_bpr_loss, "rank": _rank_bpr_loss}
+    return Loss(
+        name="bpr", loss_fn=loss_fns[cfg.neg_sampler], monitor=f"val_avg_recall@{max_recall_k}", monitor_mode="max"
+    )
+
+
+def _build_softmax_loss(max_recall_k: int) -> Loss:
+    return Loss(name="softmax", loss_fn=_softmax_loss, monitor=f"val_avg_recall@{max_recall_k}", monitor_mode="max")
+
+
+def _softmax_loss(
+    logits: torch.Tensor,
+    batch: UserBatch,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
+    """Mean negative log-probability of each visited node, in a softmax over that node and the user's unvisited nodes.
+
+    Args:
+        logits: Score of every node for every user, ``[num_users, num_nodes]``.
+        batch: The batch whose visits label ``logits``.
+        generator: Unused, as the loss draws no sample.
+
+    Returns:
+        Scalar loss, the mean over every visited node of every user. A batch without a visit gives a zero still
+        attached to ``logits``.
+    """
+    pos_mask = batch.visited > 0.5
+    if not pos_mask.any():
+        return logits.sum() * 0.0
+
+    neg_logits = logits.masked_fill(pos_mask, float("-inf"))
+    neg_logsumexp = torch.logsumexp(neg_logits, dim=1, keepdim=True)
+    log_probs = logits - torch.logaddexp(logits, neg_logsumexp)
+
+    return -log_probs[pos_mask].mean()
 
 
 def _bpr_loss(
@@ -105,6 +147,35 @@ def _restrict_negatives(neg_mask: torch.Tensor, neg_restrict: torch.Tensor) -> t
     empty = ~restricted.any(dim=1, keepdim=True)
 
     return torch.where(empty, neg_mask, restricted)
+
+
+def _rank_negative_weight(
+    scores: torch.Tensor, neg_mask: torch.Tensor, rank_scale: float, uniform_share: float
+) -> torch.Tensor:
+    """Weight of drawing each unvisited node as a negative, by the rank of its score among the user's unvisited nodes.
+
+    Args:
+        scores: Score of every node for every user, ``[num_users, num_nodes]``.
+        neg_mask: Boolean mask aligned with ``scores`` of the nodes a negative may be drawn from.
+        rank_scale: The rest of the weight goes to the node at rank ``r`` among the nodes of ``neg_mask``, from 0 for
+            the highest score, in proportion to ``exp(-r / rank_scale)``.
+        uniform_share: Share of the weight spread evenly over the nodes of ``neg_mask``, from 0 to 1.
+
+    Returns:
+        Tensor of non-negative weights aligned with ``scores``, with no gradient. Each row with a node in ``neg_mask``
+        sums to 1, and every other row is zero.
+    """
+    neg_scores = scores.detach().masked_fill(~neg_mask, float("-inf"))
+    order = neg_scores.argsort(dim=1, descending=True)
+    positions = torch.arange(scores.shape[1], device=scores.device).expand_as(order)
+    ranks = torch.empty_like(order).scatter_(1, order, positions)
+
+    neg_weight = neg_mask.float()
+    rank_weight = torch.exp(-ranks.float() / rank_scale) * neg_weight
+    rank_weight = rank_weight / rank_weight.sum(dim=1, keepdim=True).clamp_min(1e-12)
+    uniform_weight = neg_weight / neg_weight.sum(dim=1, keepdim=True).clamp_min(1.0)
+
+    return uniform_share * uniform_weight + (1.0 - uniform_share) * rank_weight
 
 
 def _dense_bpr_loss(

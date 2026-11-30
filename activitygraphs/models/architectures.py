@@ -165,7 +165,7 @@ def _encoded_scorer(
         home_pe_cfg: HomePEConfig,
     ) -> Scorer:
         encoder = build_feature_encoder(features, locations, schema, home_pe_cfg)
-        edge_encoder = build_edge_encoder(features, schema)
+        edge_encoder = build_edge_encoder(features, locations, schema)
 
         sizes = NetworkSizes(
             in_channels=encoder.out_dim,
@@ -230,7 +230,7 @@ def _build_two_tower_scorer(
     node_embedding_dim = embedding_dim if two_tower.node_embedding else None
     node_encoder = build_node_feature_encoder(features, locations, schema, node_embedding_dim)
 
-    edge_encoder = build_edge_encoder(features, schema)
+    edge_encoder = build_edge_encoder(features, locations, schema)
     node_sizes = NetworkSizes(
         in_channels=node_encoder.out_dim,
         out_channels=embedding_dim,

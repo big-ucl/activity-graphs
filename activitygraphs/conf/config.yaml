@@ -89,16 +89,22 @@ train:
 
   # Loss function configuration
   loss:
-    # bce = Binary Cross Entropy loss function (classification), bpr = Bayesian Personalised Ranking (ranking)
-    type: bpr
+    # bce = Binary Cross Entropy loss function (classification), bpr = Bayesian Personalised Ranking (ranking),
+    # softmax = each visited node against every unvisited node of the user (multinomial logit over the nodes)
+    type: bce
 
     # BPR configuration
     # Number of (pos, neg) pairs in BPR loss
     n_pairs: 128
-    # Negative examples sampling strategy: uniform = Uniform Sampling, hard = Negatives sampled near home
+    # Negative examples sampling strategy: uniform = Uniform Sampling, hard = Negatives sampled near home,
+    # rank = Negatives sampled by their rank among the user's unvisited nodes, mixed with uniform sampling
     neg_sampler: uniform
     # Max distance for hard negative samples (number of hops)
     is_near_threshold: 5
+    # Rank sampling: weight exp(-rank / rank_scale) of the unvisited node at each rank, from 0 for the highest score
+    rank_scale: 50.0
+    # Rank sampling: share of the negatives drawn uniformly
+    uniform_share: 0.5
 
 transfer:
   source_run: null

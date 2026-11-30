@@ -272,12 +272,14 @@ class OutputPaths:
 
 @dataclass
 class LossConfig:
-    """Loss configuration: type (BPR or BCE) and associated params."""
+    """Loss configuration: type (BPR, BCE or softmax) and associated params."""
 
-    type: Literal["bce", "bpr"] = "bpr"
+    type: Literal["bce", "bpr", "softmax"] = "bce"
     n_pairs: int = 128
-    neg_sampler: Literal["uniform", "hard"] = "uniform"
+    neg_sampler: Literal["uniform", "hard", "rank"] = "uniform"
     is_near_threshold: int = 5
+    rank_scale: float = 50.0
+    uniform_share: float = 0.5
 
 
 @dataclass

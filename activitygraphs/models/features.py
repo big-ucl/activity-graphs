@@ -15,6 +15,9 @@ from activitygraphs.models.schema_encoder import SchemaEncoder
 from activitygraphs.schema import DatasetSchema, EdgeKind, TensorSchema
 from activitygraphs.tensors import EdgeTensors
 
+MATCHED_EDGE_BAND_M = 2500.0
+"""Width in metres of the distance bands within which ``DistanceMatchedEdgeSource`` draws its random pairs."""
+
 
 @dataclass(frozen=True)
 class InputFeatures:
@@ -32,6 +35,9 @@ class InputFeatures:
             Other uses (RWPE, home-anchored PE, evaluation, ...) still read the contiguity edges.
         use_rail_edges: Pass messages over the rail edges. Ignored for models without message passing.
             This flag is ignored by the home-anchored PE, which follows ``use_network_hops``.
+        use_rail_pairs: Pass the rail messages between the zones joined by rail. Off, each rail pair is replaced by a
+            random pair of nodes in the same distance band (``MATCHED_EDGE_BAND_M`` wide), carrying the features of
+            the rail edge. Ignored when ``use_rail_edges`` is off.
     """
 
     use_home_pe: bool = True
@@ -43,6 +49,7 @@ class InputFeatures:
     use_tt: bool = True
     use_contiguity_edges: bool = True
     use_rail_edges: bool = True
+    use_rail_pairs: bool = True
 
     @property
     def departures(self) -> list[str]:
@@ -305,6 +312,25 @@ class EdgeSource(torch.nn.Module):
         return locations.edges[self.kind]
 
 
+class DistanceMatchedEdgeSource(EdgeSource):
+    """Random pairs of nodes in place of the edges of one kind, each pair in the distance band of the edge it replaces.
+
+    Attributes:
+        kind: The kind of the replaced edges.
+        out_dim: Number of features of each edge.
+    """
+
+    def __init__(self, kind: EdgeKind, schema: TensorSchema, locations: Locations):
+        super().__init__(kind, schema)
+        edges = _distance_matched_edges(locations.edges[kind], locations.distance_m, MATCHED_EDGE_BAND_M)
+        self.register_buffer("index", edges.index)
+        self.register_buffer("attr", edges.attr)
+
+    def forward(self, locations: Locations) -> EdgeTensors:
+        """Return the random edges, with ``out_dim`` features per edge."""
+        return EdgeTensors(cast(Tensor, self.index), cast(Tensor, self.attr))
+
+
 class EdgeEncoder(torch.nn.Module):
     """Encodes the edges for message passing: the edges of every source, merged into one edge per pair of nodes.
 
@@ -387,20 +413,23 @@ def build_node_feature_encoder(
     return NodeFeatureEncoder(sources)
 
 
-def build_edge_encoder(features: InputFeatures, schema: DatasetSchema) -> EdgeEncoder:
+def build_edge_encoder(features: InputFeatures, locations: Locations, schema: DatasetSchema) -> EdgeEncoder:
     """Instantiate the ``EdgeEncoder`` of the edges selected by ``features``.
 
     The column order goes: contiguity edges, then rail edges.
 
     Args:
         features: The input features to encode.
+        locations: The location graph the model is trained on.
         schema: The column schema of each tensor group.
     """
-    sources = []
+    sources: list[EdgeSource] = []
     if features.use_contiguity_edges:
         sources.append(EdgeSource(EdgeKind.CONTIGUITY, schema.edges[EdgeKind.CONTIGUITY]))
-    if features.use_rail_edges:
+    if features.use_rail_edges and features.use_rail_pairs:
         sources.append(EdgeSource(EdgeKind.RAIL, schema.edges[EdgeKind.RAIL]))
+    if features.use_rail_edges and not features.use_rail_pairs:
+        sources.append(DistanceMatchedEdgeSource(EdgeKind.RAIL, schema.edges[EdgeKind.RAIL], locations))
 
     return EdgeEncoder(sources)
 
@@ -454,5 +483,62 @@ def _merge_edges(edges: Sequence[EdgeTensors], num_nodes: int, device: torch.dev
     stacked_index = torch.cat(index_blocks, dim=1)
     stacked_attr = torch.cat(attr_blocks)
     index, attr = coalesce(stacked_index, stacked_attr, num_nodes=num_nodes, reduce="sum")
+
+    return EdgeTensors(index, attr)
+
+
+def _distance_matched_edges(edges: EdgeTensors, distance_m: Tensor, band_m: float) -> EdgeTensors:
+    """Return random pairs of nodes in place of ``edges``, each pair in the distance band of the edge it replaces.
+
+    Args:
+        edges: The edges to replace, each pair of nodes in both directions.
+        distance_m: Distance between every pair of nodes in metres, ``[N, N]``.
+        band_m: Width of the distance bands in metres.
+
+    Returns:
+        As many random pairs of nodes as ``edges`` holds, in both directions. Each random pair lies in the distance band
+        of one pair of ``edges`` and carries the features of that pair in each direction. No random pair is a pair of
+        ``edges``, and no pair is drawn twice.
+
+    Raises:
+        ValueError: If an edge of ``edges`` has no reverse edge, or if a band holds fewer free pairs than edges.
+    """
+    num_nodes = distance_m.shape[0]
+    edge_src, edge_dst = edges.index
+    edge_key = edge_src * num_nodes + edge_dst
+    is_forward = edge_src < edge_dst
+    pair_src = edge_src[is_forward]
+    pair_dst = edge_dst[is_forward]
+
+    sorted_key, key_order = edge_key.sort()
+    reverse_key = pair_dst * num_nodes + pair_src
+    reverse_position = torch.searchsorted(sorted_key, reverse_key).clamp_max(len(sorted_key) - 1)
+    if not torch.equal(sorted_key[reverse_position], reverse_key):
+        raise ValueError("Every edge needs its reverse edge to be replaced by a random pair")
+    forward_attr = edges.attr[is_forward]
+    reverse_attr = edges.attr[key_order[reverse_position]]
+
+    candidate_src, candidate_dst = torch.triu_indices(num_nodes, num_nodes, offset=1)
+    candidate_key = candidate_src * num_nodes + candidate_dst
+    is_free = ~torch.isin(candidate_key, pair_src * num_nodes + pair_dst)
+    candidate_band = (distance_m[candidate_src, candidate_dst] / band_m).long()
+    pair_band = (distance_m[pair_src, pair_dst] / band_m).long()
+
+    drawn_idx = torch.empty_like(pair_src)
+    for band in pair_band.unique().tolist():
+        band_pair_idx = (pair_band == band).nonzero().squeeze(1)
+        band_candidate_idx = ((candidate_band == band) & is_free).nonzero().squeeze(1)
+        num_pairs = len(band_pair_idx)
+        if len(band_candidate_idx) < num_pairs:
+            raise ValueError(
+                f"The distance band {band} holds {len(band_candidate_idx)} free pairs for {num_pairs} edges"
+            )
+        draw_order = torch.randperm(len(band_candidate_idx))[:num_pairs]
+        drawn_idx[band_pair_idx] = band_candidate_idx[draw_order]
+
+    random_src = candidate_src[drawn_idx]
+    random_dst = candidate_dst[drawn_idx]
+    index = torch.cat([torch.stack([random_src, random_dst]), torch.stack([random_dst, random_src])], dim=1)
+    attr = torch.cat([forward_attr, reverse_attr])
 
     return EdgeTensors(index, attr)

@@ -1303,6 +1303,7 @@ def print_report(
     metric = analysis.per_user_metric
     reference = analysis.reference_model
     ks = analysis.recall_curve_ks
+    has_popularity_model = POPULARITY_MODEL in per_user["name"]
 
     with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_width_chars=200, float_precision=4):
         print(f"\n=== {run_path.name} ===")
@@ -1311,8 +1312,12 @@ def print_report(
         print(f"\n-- per-user {metric} (K = {max_recall_k}), avg over seeds --")
         print(per_user_metric_summary(per_user, metric))
 
-        print(f"\n-- per-user recall@k at k = {ks}, avg over seeds, lift over {POPULARITY_MODEL} --")
-        print(lift_over_reference(per_user, POPULARITY_MODEL, ks))
+        if has_popularity_model:
+            print(f"\n-- per-user recall@k at k = {ks}, avg over seeds, lift over {POPULARITY_MODEL} --")
+            print(lift_over_reference(per_user, POPULARITY_MODEL, ks))
+        else:
+            print(f"\n-- per-user recall@k at k = {ks}, avg over seeds (no {POPULARITY_MODEL} in this run) --")
+            print(recall_curve(per_user, ks))
 
         print(f"\n-- paired per-user recall@k at k = {ks}, vs {reference} --")
         print(paired_comparison_by_k(per_user, reference, ks))
@@ -1371,7 +1376,8 @@ def print_report(
             print(f"\n-- paired AUC within each positive's distance band, vs {reference} --")
             print(paired_within_band_auc(band_auc, reference))
 
-            print("\n-- model health checks --")
-            print(check_model_health(scores, per_user, POPULARITY_MODEL))
+            if has_popularity_model:
+                print("\n-- model health checks --")
+                print(check_model_health(scores, per_user, POPULARITY_MODEL))
 
     return band_seed_means(by_distance, band_auc)

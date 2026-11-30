@@ -268,7 +268,7 @@ def build_model_inputs(survey_name: str, root: Path) -> dict[str, torch.Tensor]:
 
     edge_attr = locations.edges[EdgeKind.CONTIGUITY].attr.repeat(batch.num_users, 1)
     y = batch.visited.reshape(-1, 1)
-    network_edges = build_edge_encoder(InputFeatures(), schema)(locations)
+    network_edges = build_edge_encoder(InputFeatures(), locations, schema)(locations)
     inputs = {
         "edge_attr": edge_attr,
         "network_edge_index": network_edges.index,
@@ -438,7 +438,7 @@ def test_the_cache_carries_the_schema_of_every_tensor(survey_name, user_attribut
         assert schema.edges[kind].width == edges.attr.shape[1]
     for use_contiguity_edges, use_rail_edges in itertools.product([False, True], repeat=2):
         features = InputFeatures(use_contiguity_edges=use_contiguity_edges, use_rail_edges=use_rail_edges)
-        edge_encoder = build_edge_encoder(features, schema)
+        edge_encoder = build_edge_encoder(features, locations, schema)
         assert edge_encoder(locations).attr.shape[1] == edge_encoder.out_dim
     assert schema.user_nodes.names == ["is_home"]
     assert schema.user_attributes.numeric.width == users.attributes.shape[-1]

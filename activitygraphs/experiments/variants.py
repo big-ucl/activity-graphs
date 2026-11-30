@@ -22,6 +22,7 @@ FEATURE_SUFFIXES = {
     "use_tt": "nott",
     "use_contiguity_edges": "nocontig",
     "use_rail_edges": "norail",
+    "use_rail_pairs": "randrail",
 }
 """The suffix of each ``InputFeatures`` flag that differs from its default."""
 
