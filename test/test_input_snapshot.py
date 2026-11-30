@@ -95,22 +95,22 @@ def build_zones() -> gpd.GeoDataFrame:
 
 
 def build_graph(zones: gpd.GeoDataFrame) -> GraphTables:
-    """Return the contiguity graph over ``zones`` with density, land-use and access columns, as ``graph/build.py`` does.
+    """Return the contiguity graph over ``zones`` with census, POI, land-use and access columns, as ``graph/build.py`` does.
 
     The rail edges are one line, from ``build_rail_edges``.
     """
     rng = np.random.default_rng(0)
     projected = zones.to_crs(zones.estimate_utm_crs())
     projected["pop_density"] = rng.lognormal(-6.0, 1.0, len(zones))
-    projected["poi_shop"] = rng.lognormal(-9.0, 1.5, len(zones))
-    projected["land_use_residential"] = rng.uniform(0.0, 1.0, len(zones))
+    projected["poi_shop"] = rng.poisson(5.0, len(zones)).astype(float)
+    projected["land_use_residential"] = rng.uniform(0.0, 1.0, len(zones)) * projected.geometry.area
     projected["has_rail_station"] = rng.integers(0, 2, len(zones))
     projected["rail_station_distance_m"] = rng.uniform(100.0, 5000.0, len(zones))
     projected["peak_departures_per_hour"] = rng.poisson(20.0, len(zones)).astype(float)
     projected["motorway_junction_distance_m"] = rng.uniform(100.0, 10000.0, len(zones))
     opportunity_rng = np.random.default_rng(3)
-    projected["jobs"] = opportunity_rng.lognormal(-7.0, 1.5, len(zones))
-    projected["population"] = opportunity_rng.lognormal(-6.0, 1.0, len(zones))
+    projected["jobs"] = opportunity_rng.lognormal(7.0, 1.5, len(zones))
+    projected["population"] = opportunity_rng.lognormal(8.0, 1.0, len(zones))
     projected["area"] = projected.geometry.area
     nodes_gdf, contiguity_edges_gdf = c2g.contiguity_graph(projected.set_index("loc_id"), set_point_nodes=True)
 
@@ -432,7 +432,8 @@ def test_the_cache_carries_the_schema_of_every_tensor(survey_name, user_attribut
 
     assert schema.user_attributes == user_attributes
     assert schema.locations.names == ["pop_density", "poi_shop", "land_use_residential", "jobs", "population", "area"]
-    assert schema.locations.indices(ColumnKind.CONTINUOUS) == [0, 1, 2, 3, 4, 5]
+    assert schema.locations.indices(ColumnKind.CONTINUOUS) == [0]
+    assert schema.locations.indices(ColumnKind.COUNT) == [1, 2, 3, 4, 5]
     assert schema.locations.width == locations.x.shape[1]
     for kind, edges in locations.edges.items():
         assert schema.edges[kind].width == edges.attr.shape[1]

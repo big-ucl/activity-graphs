@@ -1,21 +1,16 @@
 """Helpers shared by the census population and employment enrichment of each survey's zones."""
 
-from collections.abc import Sequence
-
 import geopandas as gpd
 import pandas as pd
 
+POPULATION_COLUMN = "population"
+"""Column of the number of residents of each zone, added by the statistics enrichment of each survey."""
 
-def normalise_statistics(
-    stats_by_sector: gpd.GeoDataFrame, normalise: bool = True, columns: Sequence[str] = ("population", "jobs")
-) -> gpd.GeoDataFrame:
-    """Divide ``columns``, ``population`` and ``jobs`` by default, by ``area`` if ``normalise`` is True."""
-    if normalise:
-        stats_by_sector = stats_by_sector.copy()
-        for column in columns:
-            stats_by_sector[column] = (stats_by_sector[column] / stats_by_sector["area"]).fillna(0)
+JOBS_COLUMN = "jobs"
+"""Column of the number of jobs of each zone, added by the statistics enrichment of each survey."""
 
-    return stats_by_sector
+AREA_COLUMN = "area"
+"""Column of the area of each zone in square metres, added by the statistics enrichment of each survey."""
 
 
 def overlap_counts(zones: gpd.GeoDataFrame, units: gpd.GeoDataFrame, column: str) -> pd.Series:

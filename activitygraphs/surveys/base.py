@@ -240,7 +240,7 @@ class SurveyLoader[C: DataConfig, S]:
     Attributes:
         load: Loads the survey from the ``processed`` cache, builds and caches it on a cache miss.
         read_statistics: Reads the census statistics that enrich zone features.
-        add_statistics: Adds population and job densities to the zone locations.
+        add_statistics: Adds area and population and job counts to the zone locations.
         build_extra_edges: Builds edges to add on top of the contiguity graph from its nodes and edges (e.g. island zones);
             ``None`` adds none.
     """

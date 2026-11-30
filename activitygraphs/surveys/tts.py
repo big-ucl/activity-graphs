@@ -28,7 +28,7 @@ from activitygraphs.config import TTSDataConfig
 from activitygraphs.schema import TensorSchema
 from activitygraphs.surveys.base import NA, DataFrameStore, SurveyData, SurveyLoader, build_special_locations
 from activitygraphs.surveys.demographics import DEMOGRAPHICS_SCHEMA, INCOME_QUARTILES, quantile_bands, vehicle_band
-from activitygraphs.surveys.statistics import normalise_statistics, overlap_counts
+from activitygraphs.surveys.statistics import AREA_COLUMN, JOBS_COLUMN, POPULATION_COLUMN, overlap_counts
 from activitygraphs.utils import add_lon_lat_from_centroid, check_schema, get_project_root, invert_mapping
 
 GTHA_REGIONS = {
@@ -356,9 +356,7 @@ def _read_tts_statistics(cfg: TTSDataConfig, project_root: Path | None = None) -
     return TTSStatistics(areas, tracts)
 
 
-def _add_tts_population_job_statistics(
-    locations_gdf: gpd.GeoDataFrame, statistics: TTSStatistics, normalise: bool = True
-) -> gpd.GeoDataFrame:
+def _add_tts_population_job_statistics(locations_gdf: gpd.GeoDataFrame, statistics: TTSStatistics) -> gpd.GeoDataFrame:
     """Add the census population and the census jobs of each TTS zone.
 
     Each dissemination area and each census tract is split by its share of area in the zone.
@@ -366,18 +364,17 @@ def _add_tts_population_job_statistics(
     Args:
         locations_gdf: TTS zones, with a ``loc_id`` column, in a projected CRS.
         statistics: Census population and jobs from ``_read_tts_statistics``.
-        normalise: If True, divide the population and the jobs by the zone area to obtain densities.
     """
     utm_crs = locations_gdf.estimate_utm_crs()
-    population = overlap_counts(locations_gdf, statistics.dissemination_areas, "population")
-    jobs = overlap_counts(locations_gdf, statistics.census_tracts, "jobs")
+    population = overlap_counts(locations_gdf, statistics.dissemination_areas, POPULATION_COLUMN)
+    jobs = overlap_counts(locations_gdf, statistics.census_tracts, JOBS_COLUMN)
 
     locations_gdf = locations_gdf.copy()
-    locations_gdf["population"] = population.to_numpy()
-    locations_gdf["jobs"] = jobs.to_numpy()
-    locations_gdf["area"] = locations_gdf.to_crs(utm_crs).geometry.area
+    locations_gdf[POPULATION_COLUMN] = population.to_numpy()
+    locations_gdf[JOBS_COLUMN] = jobs.to_numpy()
+    locations_gdf[AREA_COLUMN] = locations_gdf.to_crs(utm_crs).geometry.area
 
-    return normalise_statistics(locations_gdf, normalise)
+    return locations_gdf
 
 
 def _read_census_population(path: Path, census: CensusPopulationFormat) -> pl.DataFrame:
@@ -388,7 +385,7 @@ def _read_census_population(path: Path, census: CensusPopulationFormat) -> pl.Da
         pl
         .scan_csv(path, encoding="utf8-lossy", infer_schema=False)
         .filter(pl.col(census.characteristic_col) == str(census.population_characteristic_id))
-        .select(pl.col(census.da_id_col).alias(DA_ID_COLUMN), population=population)
+        .select(pl.col(census.da_id_col).alias(DA_ID_COLUMN), population.alias(POPULATION_COLUMN))
         .collect()
     )
 
@@ -419,11 +416,11 @@ def _read_census_jobs_2016(path: Path, tracts: gpd.GeoDataFrame) -> pl.DataFrame
             pl.col(JOBS_2016_GEOGRAPHY_COLUMN),
             cma_name.alias(CMA_NAME_COLUMN),
             tract_name.alias(TRACT_NAME_COLUMN),
-            jobs=num_workers,
+            num_workers.alias(JOBS_COLUMN),
         )
         .filter(pl.col(TRACT_NAME_COLUMN).is_not_null())
         .join(tract_names, on=[CMA_NAME_COLUMN, TRACT_NAME_COLUMN], how="inner")
-        .select(TRACT_ID_COLUMN, "jobs")
+        .select(TRACT_ID_COLUMN, JOBS_COLUMN)
     )
 
 
@@ -447,10 +444,10 @@ def _read_census_jobs_2021(path: Path, tracts: gpd.GeoDataFrame) -> pl.DataFrame
             pl.col(JOBS_2021_ARRIVAL_COLUMN) == JOBS_2021_ARRIVAL_TOTAL,
             pl.col(JOBS_2021_MODE_COLUMN) == JOBS_2021_MODE_TOTAL,
         )
-        .select(TRACT_DGUID_COLUMN, jobs=num_workers)
+        .select(TRACT_DGUID_COLUMN, num_workers.alias(JOBS_COLUMN))
         .collect()
         .join(tract_dguids, on=TRACT_DGUID_COLUMN, how="inner")
-        .select(TRACT_ID_COLUMN, "jobs")
+        .select(TRACT_ID_COLUMN, JOBS_COLUMN)
     )
 
 

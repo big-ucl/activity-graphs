@@ -18,7 +18,9 @@ from activitygraphs.graph.rail import EDGE_INDEX_NAMES, RAIL_EDGE_SCHEMA
 from activitygraphs.graph.travel_times import TRAVEL_TIME_SCHEMA
 from activitygraphs.schema import ColumnKind, ColumnSpec, DatasetSchema, EdgeKind, TensorSchema, infer_schema
 from activitygraphs.surveys.base import SurveyData
+from activitygraphs.surveys.overture import LAND_USE_PREFIX, POI_PREFIX
 from activitygraphs.surveys.registry import load_survey
+from activitygraphs.surveys.statistics import AREA_COLUMN
 from activitygraphs.tensors.bundles import (
     OPPORTUNITY_COLUMNS,
     EdgeTensors,
@@ -49,7 +51,8 @@ DISTANCE_SCHEMA = TensorSchema("distances", (ColumnSpec("home_distance", ColumnK
 TARGET_SCHEMA = TensorSchema("targets", (ColumnSpec("is_visited", ColumnKind.BINARY),))
 EDGE_SCHEMAS = {EdgeKind.CONTIGUITY: CONTIGUITY_EDGE_SCHEMA, EdgeKind.RAIL: RAIL_EDGE_SCHEMA}
 
-AREA_COLUMN = "area"
+COUNT_COLUMNS = (*OPPORTUNITY_COLUMNS, AREA_COLUMN)
+"""Location feature columns that contain a count or an area, scaled by log1p before z-scoring."""
 
 
 # =========================================
@@ -118,15 +121,12 @@ def _build_access(nodes_gdf: gpd.GeoDataFrame) -> torch.Tensor:
 def _build_opportunities(nodes_gdf: gpd.GeoDataFrame) -> torch.Tensor:
     """Return the number of jobs and of residents of each node, following ``OPPORTUNITY_COLUMNS``.
 
-    Each number is the density of the node times the area of the node.
-
     Returns:
         Float32 tensor of shape ``[n_nodes, n_opportunity_columns]``.
     """
-    densities = nodes_gdf[list(OPPORTUNITY_COLUMNS)].to_numpy(dtype=np.float32)
-    areas = nodes_gdf[[AREA_COLUMN]].to_numpy(dtype=np.float32)
+    counts = nodes_gdf[list(OPPORTUNITY_COLUMNS)].to_numpy(dtype=np.float32, copy=True)
 
-    return torch.from_numpy(densities * areas)
+    return torch.from_numpy(counts)
 
 
 def _build_node_distances(nodes_gdf: gpd.GeoDataFrame) -> torch.Tensor:
@@ -372,7 +372,8 @@ def _build_schema(survey: SurveyData, nodes_gdf: gpd.GeoDataFrame, node_feature_
     Returns:
         The dataset schema.
     """
-    locations_schema = infer_schema("locations", nodes_gdf, node_feature_cols, {})
+    count_kinds = {col: ColumnKind.COUNT for col in node_feature_cols if _is_count_column(col)}
+    locations_schema = infer_schema("locations", nodes_gdf, node_feature_cols, count_kinds)
 
     return DatasetSchema(
         locations=locations_schema,
@@ -392,3 +393,8 @@ def _build_survey_tensors(cfg: DataConfig, project_root: Path) -> SurveyTensors:
     graph = load_graph(survey, cfg, project_root)
 
     return build_tensors(survey, graph)
+
+
+def _is_count_column(col: str) -> bool:
+    """Return whether the location feature column ``col`` holds a count or an area."""
+    return col in COUNT_COLUMNS or col.startswith((POI_PREFIX, LAND_USE_PREFIX))

@@ -20,7 +20,7 @@ from activitygraphs.base import CRS, LOCATIONS_COLUMNS, LOCATIONS_SCHEMA, USER_J
 from activitygraphs.config import THATSDataConfig
 from activitygraphs.schema import ColumnKind, ColumnSpec, TensorSchema
 from activitygraphs.surveys.base import NA, DataFrameStore, SurveyData, SurveyLoader, build_special_locations
-from activitygraphs.surveys.statistics import normalise_statistics
+from activitygraphs.surveys.statistics import AREA_COLUMN, JOBS_COLUMN, POPULATION_COLUMN
 from activitygraphs.utils import (
     add_lon_lat_from_centroid,
     check_schema,
@@ -303,21 +303,20 @@ def _read_thats_statistics(cfg: THATSDataConfig, project_root: Path | None = Non
     return THATSStatistics(census_df, jobs_df)
 
 
-def _add_thats_population_job_statistics(
-    locations: gpd.GeoDataFrame, statistics: THATSStatistics, normalise: bool = True
-) -> gpd.GeoDataFrame:
+def _add_thats_population_job_statistics(locations: gpd.GeoDataFrame, statistics: THATSStatistics) -> gpd.GeoDataFrame:
     """Add census population and job counts to Toronto census-tract locations.
 
     Args:
         locations: Toronto locations (must have a ``loc_id`` matching ``ALT_GEO_CODE``).
         statistics: Census tables from ``_read_thats_statistics``.
-        normalise: If True, divide counts by area to obtain densities.
     """
     locations_df = gdf_to_polars(locations).lazy()
     census_stats = statistics.census_df
 
-    pop_stats = census_stats.filter(CHARACTERISTIC_ID=1).select("ALT_GEO_CODE", population="C1_COUNT_TOTAL")
-    area_stats = census_stats.filter(CHARACTERISTIC_ID=7).select("ALT_GEO_CODE", area=pl.col("C1_COUNT_TOTAL") * 10**6)
+    population = pl.col("C1_COUNT_TOTAL").alias(POPULATION_COLUMN)
+    area = (pl.col("C1_COUNT_TOTAL") * 10**6).alias(AREA_COLUMN)
+    pop_stats = census_stats.filter(CHARACTERISTIC_ID=1).select("ALT_GEO_CODE", population)
+    area_stats = census_stats.filter(CHARACTERISTIC_ID=7).select("ALT_GEO_CODE", area)
 
     pop_stats = (
         locations_df.select("loc_id").join(pop_stats, left_on="loc_id", right_on="ALT_GEO_CODE").collect().to_pandas()
@@ -341,7 +340,9 @@ def _add_thats_population_job_statistics(
         .unique("DGUID")
         .select(
             "loc_id",
-            jobs="Work activity during the reference year (4A):Total - Work activity during the reference year[1]",
+            pl.col(
+                "Work activity during the reference year (4A):Total - Work activity during the reference year[1]"
+            ).alias(JOBS_COLUMN),
         )
     )
 
@@ -353,8 +354,10 @@ def _add_thats_population_job_statistics(
         .merge(job_stats, on="loc_id", how="left")
         .merge(area_stats, on="loc_id", how="left")
     )
+    count_columns = [POPULATION_COLUMN, JOBS_COLUMN]
+    stats_by_sector[count_columns] = stats_by_sector[count_columns].fillna(0)
 
-    return normalise_statistics(stats_by_sector, normalise)
+    return stats_by_sector
 
 
 # =========================================

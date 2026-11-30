@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import polars as pl
+import torch
 
 from activitygraphs.config import DataConfig
 from activitygraphs.schema import DatasetSchema
@@ -98,7 +99,7 @@ def _require_cached(root: Path) -> None:
 
 
 def _tensors_fingerprint(locations: LocationTensors, users: UserTensors, schema: DatasetSchema) -> Fingerprint:
-    """Return the identity of the tensors stored beside the cache: their shapes and hashes of the ids and the schema."""
+    """Return the identity of the tensors stored beside the cache: their shapes and hashes of the ids, schema and values."""
     ids = users.user_ids.write_csv() + locations.node_ids.write_csv()
     schema_str = json.dumps(schema.to_dict(), sort_keys=True)
 
@@ -109,4 +110,18 @@ def _tensors_fingerprint(locations: LocationTensors, users: UserTensors, schema:
         "n_groups": len(users.group_ids.unique()),
         "ids": hashlib.blake2b(ids.encode(), digest_size=16).hexdigest(),
         "schema": hashlib.blake2b(schema_str.encode(), digest_size=16).hexdigest(),
+        "locations": _tensor_values_hash(locations.tensor_files()),
+        "users": _tensor_values_hash(users.tensor_files()),
     }
+
+
+def _tensor_values_hash(tensor_files: dict[str, torch.Tensor]) -> str:
+    """Return a hash of the name, dtype, shape and values of every tensor of ``tensor_files``."""
+    digest = hashlib.blake2b(digest_size=16)
+    for name in sorted(tensor_files):
+        tensor = tensor_files[name].detach().cpu().contiguous()
+        header = f"{name}:{tensor.dtype}:{tuple(tensor.shape)}"
+        digest.update(header.encode())
+        digest.update(tensor.view(torch.uint8).numpy())
+
+    return digest.hexdigest()

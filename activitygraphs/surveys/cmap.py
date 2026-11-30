@@ -28,7 +28,7 @@ from activitygraphs.config import CMAPDataConfig
 from activitygraphs.schema import TensorSchema
 from activitygraphs.surveys.base import NA, DataFrameStore, SurveyData, SurveyLoader, build_special_locations
 from activitygraphs.surveys.demographics import DEMOGRAPHICS_SCHEMA, INCOME_QUARTILES, quantile_bands, vehicle_band
-from activitygraphs.surveys.statistics import normalise_statistics
+from activitygraphs.surveys.statistics import AREA_COLUMN, JOBS_COLUMN, POPULATION_COLUMN
 from activitygraphs.utils import (
     add_lon_lat_from_centroid,
     check_schema,
@@ -259,31 +259,31 @@ def _read_cmap_statistics(cfg: CMAPDataConfig, project_root: Path | None = None)
 
 
 def _add_cmap_population_job_statistics(
-    locations_gdf: gpd.GeoDataFrame, statistics: CMAPStatistics, normalise: bool = True
+    locations_gdf: gpd.GeoDataFrame, statistics: CMAPStatistics
 ) -> gpd.GeoDataFrame:
     """Add census population and job counts to Chicago CMAP MyDailyTravel locations (census tracts).
 
     Args:
         locations_gdf: CMAP locations (must have a ``loc_id`` matching ``GEO_ID``).
         statistics: Census tables from ``_read_cmap_statistics``.
-        normalise: If True, divide counts by area to obtain densities.
     """
     utm_crs = locations_gdf.estimate_utm_crs()
 
     pop_stats = statistics.population_df.select(
-        loc_id=pl.col("GEO_ID").str.split("US").list.last(), population=pl.col("B01003_001E")
+        pl.col("GEO_ID").str.split("US").list.last().alias("loc_id"), pl.col("B01003_001E").alias(POPULATION_COLUMN)
     )
 
     job_stats = statistics.jobs_df.with_columns(loc_id=pl.col("w_geocode").str.slice(0, 11))
-    job_stats = job_stats.group_by("loc_id").agg(jobs=pl.col("C000").sum())
+    job_stats = job_stats.group_by("loc_id").agg(pl.col("C000").sum().alias(JOBS_COLUMN))
 
     locations_gdf = locations_gdf.merge(pop_stats.to_pandas(), on="loc_id", how="left")
     locations_gdf = locations_gdf.merge(job_stats.to_pandas(), on="loc_id", how="left")
 
-    locations_gdf[["population", "jobs"]] = locations_gdf[["population", "jobs"]].fillna(0)
-    locations_gdf["area"] = locations_gdf.to_crs(utm_crs).geometry.area
+    count_columns = [POPULATION_COLUMN, JOBS_COLUMN]
+    locations_gdf[count_columns] = locations_gdf[count_columns].fillna(0)
+    locations_gdf[AREA_COLUMN] = locations_gdf.to_crs(utm_crs).geometry.area
 
-    return normalise_statistics(locations_gdf, normalise)
+    return locations_gdf
 
 
 # =========================================

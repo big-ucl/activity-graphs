@@ -10,6 +10,12 @@ import pandas as pd
 from activitygraphs.base import CRS
 from activitygraphs.config import OverturePaths
 
+POI_PREFIX = "poi_"
+"""Column prefix for the POI categories added by ``Overture.add_poi_counts``."""
+
+LAND_USE_PREFIX = "land_use_"
+"""Column prefix for the land-use subtypes added by ``Overture.add_land_uses``."""
+
 
 class Overture:
     """Overture Maps feature extractor; use ``Overture.load()`` to download and cache data."""
@@ -21,14 +27,12 @@ class Overture:
     def add_poi_counts(
         self,
         locations: gpd.GeoDataFrame,
-        normalise: bool = True,
         category: str = "top_category",
     ) -> gpd.GeoDataFrame:
-        """Add Overture place POIs to ``locations``, in one column per category.
+        """Add the number of Overture place POIs in each location to ``locations``, in one column per category.
 
         Args:
             locations: Polygon locations to enrich; must have a ``loc_id`` column and polygon geometry.
-            normalise: If True, divide counts by polygon area (POIs per m^2).
             category: Taxonomy field to use as the pivot column (default ``"top_category"``).
 
         Returns:
@@ -38,7 +42,6 @@ class Overture:
 
         original_locations = locations
         locations = locations.reset_index()[["loc_id", "geometry"]].to_crs(utm_crs).copy()
-        locations["area"] = locations.geometry.area
 
         places = self.place.copy()
         places[category] = (
@@ -48,31 +51,23 @@ class Overture:
         intersection = locations.sjoin(places.to_crs(utm_crs), predicate="intersects", how="left")
         poi_by_sector = pd.DataFrame(intersection.groupby(["loc_id", category]).size(), columns=["count"]).reset_index()
 
-        if normalise:
-            poi_by_sector = locations[["loc_id", "area"]].merge(poi_by_sector, on="loc_id", how="left")
-            poi_by_sector["count"] = poi_by_sector["count"] / poi_by_sector["area"]
-
         poi_counts = pd.pivot_table(
             poi_by_sector,
             columns=category,
             index="loc_id",
             values="count",
             fill_value=0,
-        ).add_prefix("poi_")
-        enriched_locations = original_locations.merge(poi_counts, on="loc_id", how="left").fillna(0)
+        ).add_prefix(POI_PREFIX)
+        enriched_locations = original_locations.merge(poi_counts, on="loc_id", how="left")
+        enriched_locations[poi_counts.columns] = enriched_locations[poi_counts.columns].fillna(0)
 
         return enriched_locations
 
-    def add_land_uses(
-        self,
-        locations: gpd.GeoDataFrame,
-        normalise: bool = True,
-    ) -> gpd.GeoDataFrame:
-        """Add ``land_use_<subtype>`` columns representing location area taken by land-use subtype.
+    def add_land_uses(self, locations: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+        """Add ``land_use_<subtype>`` columns representing location area taken by land-use subtype, in square metres.
 
         Args:
             locations: Must have Polygon or MultiPolygon geometry.
-            normalise: If True, express each land-use column as fraction of total area.
         """
         if not locations.geometry.geom_type.isin(["Polygon", "MultiPolygon"]).all():
             raise ValueError("Locations geometries must all be Polygons or MultiPolygons")
@@ -81,31 +76,27 @@ class Overture:
         original_locations = locations
 
         locations = locations.reset_index()[["loc_id", "geometry"]].to_crs(utm_crs).copy()
-        locations["total_area"] = locations.geometry.area
 
-        intersection = locations.overlay(self.land_use.to_crs(utm_crs), how="intersection")
-        intersection["land_use_area"] = intersection.geometry.area
+        land_use = self.land_use.to_crs(utm_crs)[["subtype", "geometry"]]
+        intersection = locations.overlay(land_use, how="intersection")
+        land_use_geometry = intersection.dissolve(by=["loc_id", "subtype"])
         land_use_by_sector = (
-            intersection
-            .drop(columns=["geometry"])
-            .groupby(["loc_id", "subtype"])
-            .sum(numeric_only=True)
+            pd
+            .DataFrame({"land_use_area": land_use_geometry.geometry.area})
             .reset_index()
             .rename(columns={"subtype": "land_use"}, errors="raise")
         )
 
-        if normalise:
-            land_use_by_sector["pct_area"] = land_use_by_sector["land_use_area"] / land_use_by_sector["total_area"]
-
-        value_col = "pct_area" if normalise else "land_use_area"
         loc_land_uses = pd.pivot_table(
             land_use_by_sector,
             columns="land_use",
             index="loc_id",
-            values=value_col,
+            values="land_use_area",
             fill_value=0,
-        ).add_prefix("land_use_")
-        loc_land_uses = original_locations.merge(loc_land_uses, on="loc_id", how="left").fillna(0)
+        ).add_prefix(LAND_USE_PREFIX)
+        land_use_columns = loc_land_uses.columns
+        loc_land_uses = original_locations.merge(loc_land_uses, on="loc_id", how="left")
+        loc_land_uses[land_use_columns] = loc_land_uses[land_use_columns].fillna(0)
 
         return loc_land_uses
 

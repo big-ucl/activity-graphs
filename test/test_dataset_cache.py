@@ -138,6 +138,20 @@ class TestDatasetFingerprint:
             cfg, make_dataset(user_id_prefix="v")
         )
 
+    def test_detects_changed_location_values_at_equal_shapes(self, cfg):
+        dataset = make_dataset()
+        changed = make_dataset()
+        changed.locations.opportunities[3, 0] = 1.0
+
+        assert fingerprint_of(cfg, dataset) != fingerprint_of(cfg, changed)
+
+    def test_detects_changed_visits_at_equal_shapes(self, cfg):
+        dataset = make_dataset()
+        changed = make_dataset()
+        changed.users.visited[5, 2] = 1.0
+
+        assert fingerprint_of(cfg, dataset) != fingerprint_of(cfg, changed)
+
     def test_detects_a_changed_column_kind_at_equal_widths(self, cfg):
         assert fingerprint_of(cfg, make_dataset(demo_kind=ColumnKind.CONTINUOUS)) != fingerprint_of(
             cfg, make_dataset(demo_kind=ColumnKind.BINARY)

@@ -24,7 +24,7 @@ from activitygraphs.base import CRS, LOCATIONS_COLUMNS, LOCATIONS_SCHEMA, USER_J
 from activitygraphs.config import TPGDataConfig
 from activitygraphs.surveys.base import DataFrameStore, SurveyData, SurveyLoader, build_special_locations
 from activitygraphs.surveys.gtfs import GTFSTables, read_gtfs
-from activitygraphs.surveys.statistics import normalise_statistics
+from activitygraphs.surveys.statistics import AREA_COLUMN, JOBS_COLUMN, POPULATION_COLUMN
 from activitygraphs.utils import add_lon_lat_from_centroid, check_schema, get_project_root
 
 GENEVA_CANTON_CODE = 25
@@ -205,35 +205,32 @@ def _read_tpg_statistics(cfg: TPGDataConfig, project_root: Path | None = None) -
     return gpd.read_file(get_project_root(project_root) / stats_cfg.directory / stats_cfg.file)
 
 
-def _add_tpg_population_job_statistics(
-    locations: gpd.GeoDataFrame, statistics: gpd.GeoDataFrame, normalise: bool = True
-) -> gpd.GeoDataFrame:
+def _add_tpg_population_job_statistics(locations: gpd.GeoDataFrame, statistics: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     """Add population and job counts to Geneva subsector locations.
 
     Args:
         locations: Subsector locations (must have a ``loc_id`` column).
         statistics: Census grid from ``_read_tpg_statistics``.
-        normalise: If True, divide counts by polygon area to obtain densities.
     """
     utm_crs = locations.estimate_utm_crs()
     original_locations = locations
 
+    count_columns = [POPULATION_COLUMN, JOBS_COLUMN]
     statistics = statistics.copy()
-    statistics["population"] = statistics["D_POP_HA"] * statistics["GEOM_AREA"] / 10000
-    statistics["jobs"] = statistics["D_EMP_HA"] * statistics["GEOM_AREA"] / 10000
+    statistics[POPULATION_COLUMN] = statistics["D_POP_HA"] * statistics["GEOM_AREA"] / 10000
+    statistics[JOBS_COLUMN] = statistics["D_EMP_HA"] * statistics["GEOM_AREA"] / 10000
     statistics = statistics.rename(columns={"GRID_ID": "id"}).to_crs(utm_crs)
-    statistics = statistics[["id", "population", "jobs", "geometry"]]
+    statistics = statistics[["id", *count_columns, "geometry"]]
 
     locations = locations.reset_index()[["loc_id", "geometry"]].to_crs(utm_crs).copy()
-    locations["area"] = locations.geometry.area
 
     intersection = locations.sjoin(statistics.to_crs(utm_crs), how="left", predicate="intersects")
-    stats_by_sector = intersection.groupby("loc_id")[["population", "jobs"]].sum()
+    stats_by_sector = intersection.groupby("loc_id")[count_columns].sum()
 
     stats_by_sector = original_locations.merge(stats_by_sector, on="loc_id", how="right")
-    stats_by_sector["area"] = stats_by_sector.to_crs(utm_crs).geometry.area
+    stats_by_sector[AREA_COLUMN] = stats_by_sector.to_crs(utm_crs).geometry.area
 
-    return normalise_statistics(stats_by_sector, normalise)
+    return stats_by_sector
 
 
 # =========================================

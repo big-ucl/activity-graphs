@@ -369,7 +369,7 @@ class TestPopulationStatistics:
         assert counts.index.tolist() == ["a", "b", "c"]
         assert counts.tolist() == pytest.approx([50.0, 90.0, 0.0])
 
-    def test_adds_the_population_and_job_densities_of_each_zone(self):
+    def test_adds_the_population_and_the_jobs_of_each_zone(self):
         x, y = TORONTO_UTM
         zones = utm_zones(["a"], [(x, y, x + 100, y + 100)])
         areas = gpd.GeoDataFrame({"population": [200.0], "geometry": [box(x, y, x + 100, y + 200)]}, crs=UTM_17N)
@@ -377,8 +377,9 @@ class TestPopulationStatistics:
 
         located = _add_tts_population_job_statistics(zones, TTSStatistics(areas, tracts))
 
-        assert located["population"].tolist() == pytest.approx([100.0 / 10_000])
-        assert located["jobs"].tolist() == pytest.approx([100.0 / 10_000])
+        assert located["population"].tolist() == pytest.approx([100.0])
+        assert located["jobs"].tolist() == pytest.approx([100.0])
+        assert located["area"].tolist() == pytest.approx([10_000.0])
 
     @pytest.mark.parametrize("census", [CENSUS_2016_POPULATION, CENSUS_2021_POPULATION])
     def test_reads_the_population_rows_of_each_census_format(self, census, tmp_path):

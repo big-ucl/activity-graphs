@@ -9,9 +9,10 @@ import polars as pl
 import torch
 
 from activitygraphs.schema import DatasetSchema, EdgeKind
+from activitygraphs.surveys.statistics import JOBS_COLUMN, POPULATION_COLUMN
 
-OPPORTUNITY_COLUMNS = ("jobs", "population")
-"""Density columns of the graph nodes counted in the opportunities of each node, in tensor column order."""
+OPPORTUNITY_COLUMNS = (JOBS_COLUMN, POPULATION_COLUMN)
+"""Count columns of the graph nodes which contain the opportunities of each node, in tensor column order."""
 
 
 class LocationFile(StrEnum):
@@ -56,12 +57,6 @@ class EdgeTensors:
     def to(self, device: torch.device) -> Self:
         """Return the edges on ``device``."""
         return type(self)(self.index.to(device), self.attr.to(device))
-
-    def save(self, directory: Path, kind: EdgeKind) -> None:
-        """Write the edges of ``kind`` to ``directory``, one file per tensor."""
-        index_file, attr_file = _edge_files(kind)
-        torch.save(self.index, directory / index_file)
-        torch.save(self.attr, directory / attr_file)
 
     @classmethod
     def read(cls, directory: Path, kind: EdgeKind) -> Self:
@@ -110,21 +105,27 @@ class LocationTensors:
         edge_files = [file for kind in EdgeKind for file in _edge_files(kind)]
         return [*LocationFile, *edge_files]
 
-    def save(self, directory: Path) -> None:
-        """Write the tensors to ``directory``, one file each."""
-        directory.mkdir(parents=True, exist_ok=True)
-        tensor_files = {
+    def tensor_files(self) -> dict[str, torch.Tensor]:
+        """Return every tensor of the bundle, the edges of each kind included, keyed by the name of its file."""
+        tensor_files: dict[str, torch.Tensor] = {
             LocationFile.X: self.x,
             LocationFile.ACCESS: self.access,
             LocationFile.OPPORTUNITIES: self.opportunities,
             LocationFile.DISTANCE_M: self.distance_m,
             LocationFile.TRAVEL_TIMES_MIN: self.travel_times_min,
         }
-        for file, tensor in tensor_files.items():
-            torch.save(tensor, directory / file)
-
         for kind, edges in self.edges.items():
-            edges.save(directory, kind)
+            index_file, attr_file = _edge_files(kind)
+            tensor_files[index_file] = edges.index
+            tensor_files[attr_file] = edges.attr
+
+        return tensor_files
+
+    def save(self, directory: Path) -> None:
+        """Write the tensors to ``directory``, one file each."""
+        directory.mkdir(parents=True, exist_ok=True)
+        for file, tensor in self.tensor_files().items():
+            torch.save(tensor, directory / file)
 
         self.node_ids.write_parquet(directory / LocationFile.NODE_IDS)
 
@@ -172,17 +173,20 @@ class UserTensors:
         """Return the name of every file written by ``save``."""
         return list(UserFile)
 
-    def save(self, directory: Path) -> None:
-        """Write the tensors to ``directory``, one file each."""
-        directory.mkdir(parents=True, exist_ok=True)
-        tensor_files = {
+    def tensor_files(self) -> dict[str, torch.Tensor]:
+        """Return every tensor of the bundle, keyed by the name of its file."""
+        return {
             UserFile.HOME_NODE: self.home_node,
             UserFile.VISITED: self.visited,
             UserFile.ATTRIBUTES: self.attributes,
             UserFile.ATTRIBUTES_CAT: self.attributes_cat,
             UserFile.GROUP_IDS: self.group_ids,
         }
-        for file, tensor in tensor_files.items():
+
+    def save(self, directory: Path) -> None:
+        """Write the tensors to ``directory``, one file each."""
+        directory.mkdir(parents=True, exist_ok=True)
+        for file, tensor in self.tensor_files().items():
             torch.save(tensor, directory / file)
 
         self.user_ids.write_parquet(directory / UserFile.USER_IDS)
