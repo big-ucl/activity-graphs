@@ -272,9 +272,9 @@ class OutputPaths:
 
 @dataclass
 class LossConfig:
-    """Loss configuration: type (BPR, BCE or softmax) and associated params."""
+    """Loss configuration: type (BPR, BCE, softmax or multinomial) and associated params."""
 
-    type: Literal["bce", "bpr", "softmax"] = "bce"
+    type: Literal["bce", "bpr", "softmax", "multinomial"] = "bce"
     n_pairs: int = 128
     neg_sampler: Literal["uniform", "hard", "rank"] = "uniform"
     is_near_threshold: int = 5
@@ -503,6 +503,26 @@ class GATConfig(NetworkConfig):
 
     num_pre_layers: int
     num_gcn_layers: int
+    num_post_layers: int
+    residuals: bool
+    norm: Literal["layer_norm", "batch_norm"] | None
+
+
+@dataclass
+class ResMLPConfig(NetworkConfig):
+    """Config for a more powerful node-wise network (``ResMLP``), i.e. a ``GAT`` with no edges.
+
+    Attributes:
+        num_pre_layers: Number of linear layers before the residual layers.
+        num_res_layers: Number of residual layers, each the map of a message-passing layer of the ``GAT`` on a node
+            with no edge.
+        num_post_layers: Number of linear layers after the residual layers.
+        residuals: Add residual connections around the residual layers.
+        norm: Normalisation applied to each residual layer's input, or None for none.
+    """
+
+    num_pre_layers: int
+    num_res_layers: int
     num_post_layers: int
     residuals: bool
     norm: Literal["layer_norm", "batch_norm"] | None

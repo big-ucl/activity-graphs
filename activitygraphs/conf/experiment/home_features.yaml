@@ -1,0 +1,12 @@
+# @package _global_
+# The MLP, the ResMLP and the two-tower model with no edges, each with and without the node features of the user's
+# home, beside the baselines.
+experiment:
+  name: home_features
+  variants:
+    - { model: mlp, features: { use_home_features: false } }
+    - { model: mlp }
+    - { model: res_mlp, features: { use_home_features: false } }
+    - { model: res_mlp }
+    - { model: two_tower, features: { use_home_features: false, use_contiguity_edges: false, use_rail_edges: false } }
+    - { model: two_tower, features: { use_contiguity_edges: false, use_rail_edges: false } }

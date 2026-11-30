@@ -1,0 +1,12 @@
+architecture: res_mlp
+name: ResMLP-${.num_res_layers}
+lr: 1e-3
+weight_decay: 1e-4
+
+num_pre_layers: 1
+num_res_layers: 2
+num_post_layers: 3
+hidden_channels: 128
+dropout: 0.2
+residuals: true
+norm: layer_norm

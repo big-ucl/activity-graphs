@@ -64,7 +64,16 @@ USERS_PER_HOUSEHOLD = 2
 NUM_USERS = NUM_HOUSEHOLDS * USERS_PER_HOUSEHOLD
 TRAIN_IDX = list(range(10))
 VISIT_PURPOSES = [Purpose.WORK_MAIN, Purpose.SHOP, Purpose.LEISURE_OTHER, Purpose.STUDY]
-FLAGS = ("use_dist", "use_demographics", "use_home_pe", "use_rwpe", "use_access", "use_network_hops", "use_tt")
+FLAGS = (
+    "use_dist",
+    "use_demographics",
+    "use_home_pe",
+    "use_rwpe",
+    "use_access",
+    "use_network_hops",
+    "use_tt",
+    "use_home_features",
+)
 SURVEYS = ("cmap", "no_demographics")
 HOME_PE = HomePEConfig(bins=8, max_hops=40)
 
@@ -371,7 +380,9 @@ def test_an_item_carries_the_rows_of_one_user(tmp_path):
 def test_each_graph_copy_carries_the_location_and_user_node_features_apart(tmp_path):
     locations, users, schema = build_survey("cmap", tmp_path)
     batch = join_users(locations, users)
-    features = InputFeatures(use_home_pe=False, use_dist=False, use_demographics=False, use_rwpe=False, use_tt=False)
+    features = InputFeatures(
+        use_home_pe=False, use_dist=False, use_demographics=False, use_rwpe=False, use_tt=False, use_home_features=False
+    )
     encoder = build_feature_encoder(features, locations, schema, HOME_PE)
     contiguity_edges = locations.edges[EdgeKind.CONTIGUITY]
     graphs = GraphBatch.expand(encoder(locations, batch), contiguity_edges)

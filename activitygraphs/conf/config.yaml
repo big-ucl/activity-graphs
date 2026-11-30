@@ -2,6 +2,7 @@ defaults:
   - _self_
   - data: tpg
   - model@models.mlp: mlp
+  - model@models.res_mlp: res_mlp
   - model@models.gat: gat
   - model@models.gps: gps
   - model@models.home_zone_mf: home_zone_mf
@@ -90,7 +91,9 @@ train:
   # Loss function configuration
   loss:
     # bce = Binary Cross Entropy loss function (classification), bpr = Bayesian Personalised Ranking (ranking),
-    # softmax = each visited node against every unvisited node of the user (multinomial logit over the nodes)
+    # softmax = each visited node against every unvisited node of the user (multinomial logit over the nodes),
+    # multinomial = each visited node other than home against every node other than home, the other visited nodes
+    # included (multinomial logit over the nodes)
     type: bce
 
     # BPR configuration

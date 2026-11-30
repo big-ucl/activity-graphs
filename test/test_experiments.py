@@ -69,6 +69,7 @@ from activitygraphs.models.architectures import BUILDERS, _lookup_architecture, 
 from activitygraphs.models.baselines import HomeZoneMFBaseline
 from activitygraphs.models.features import (
     AccessFeatures,
+    HomeNodeFeatures,
     InputFeatures,
     LocationFeatures,
     RandomWalkPE,
@@ -253,9 +254,10 @@ def make_model_frame(name: str, seed: int | None = 42) -> pl.DataFrame:
 
 class TestVariant:
     def test_the_models_as_configured_have_no_suffixes(self, cfg):
-        names = [Variant(cfg.models[key]).name for key in ["mlp", "gat", "gps", "two_tower", "home_zone_mf"]]
+        keys = ["mlp", "res_mlp", "gat", "gps", "two_tower", "home_zone_mf"]
+        names = [Variant(cfg.models[key]).name for key in keys]
 
-        assert names == ["MLP", "GATv2-8", "GTransformer-2", "TwoTower-4", "HomeZoneMF"]
+        assert names == ["MLP", "ResMLP-2", "GATv2-8", "GTransformer-2", "TwoTower-4", "HomeZoneMF"]
 
     @pytest.mark.parametrize(("flag", "suffix"), FEATURE_SUFFIXES.items())
     def test_a_flag_off_its_default_adds_its_suffix(self, cfg, flag, suffix):
@@ -352,7 +354,7 @@ def scorer_of(model, features: InputFeatures = DEFAULT_FEATURES, schema: Dataset
 
 
 class TestBuildScorer:
-    @pytest.mark.parametrize("key", ["mlp", "gat", "gps", "home_zone_mf", "two_tower"])
+    @pytest.mark.parametrize("key", ["mlp", "res_mlp", "gat", "gps", "home_zone_mf", "two_tower"])
     def test_every_architecture_builds(self, cfg, key):
         assert isinstance(scorer_of(cfg.models[key]), torch.nn.Module)
 
@@ -385,9 +387,11 @@ class TestBuildScorer:
 
     def test_input_width_follows_the_variant_features(self, cfg):
         locations, schema = make_locations(), make_schema()
-        plain_features = InputFeatures(use_home_pe=False, use_dist=False, use_demographics=False, use_tt=False)
+        plain_features = InputFeatures(
+            use_home_pe=False, use_dist=False, use_demographics=False, use_tt=False, use_home_features=False
+        )
         plain = build_feature_encoder(plain_features, locations, schema, HOME_PE)  # type: ignore[arg-type]
-        dist_features = InputFeatures(use_home_pe=False, use_tt=False)
+        dist_features = InputFeatures(use_home_pe=False, use_tt=False, use_home_features=False)
         dist = build_feature_encoder(dist_features, locations, schema, HOME_PE)  # type: ignore[arg-type]
         node_width = schema.locations.width + schema.access.width + locations.num_rwpe_features
 
@@ -396,16 +400,19 @@ class TestBuildScorer:
 
     def test_rwpe_free_input_width_leaves_out_the_encoding(self, cfg):
         locations, schema = make_locations(), make_schema()
-        with_rwpe = build_feature_encoder(InputFeatures(use_home_pe=False), locations, schema, HOME_PE)  # type: ignore[arg-type]
-        features = InputFeatures(use_home_pe=False, use_rwpe=False)
+        rwpe_features = InputFeatures(use_home_pe=False, use_home_features=False)
+        with_rwpe = build_feature_encoder(rwpe_features, locations, schema, HOME_PE)  # type: ignore[arg-type]
+        features = InputFeatures(use_home_pe=False, use_rwpe=False, use_home_features=False)
         without_rwpe = build_feature_encoder(features, locations, schema, HOME_PE)  # type: ignore[arg-type]
 
         assert with_rwpe.out_dim - without_rwpe.out_dim == locations.num_rwpe_features
 
     def test_the_access_flag_adds_the_access_columns(self, cfg):
         locations, schema = make_locations(), make_schema()
-        without_access = build_feature_encoder(InputFeatures(use_access=False), locations, schema, HOME_PE)  # type: ignore[arg-type]
-        with_access = build_feature_encoder(InputFeatures(), locations, schema, HOME_PE)  # type: ignore[arg-type]
+        no_access = InputFeatures(use_access=False, use_home_features=False)
+        without_access = build_feature_encoder(no_access, locations, schema, HOME_PE)  # type: ignore[arg-type]
+        access = InputFeatures(use_home_features=False)
+        with_access = build_feature_encoder(access, locations, schema, HOME_PE)  # type: ignore[arg-type]
 
         assert with_access.out_dim - without_access.out_dim == schema.access.width
 
@@ -437,13 +444,50 @@ class TestBuildScorer:
 
         assert with_pe.out_dim - plain.out_dim == HOME_PE.bins
 
-    @pytest.mark.parametrize("key", ["mlp", "gat", "gps"])
+    @pytest.mark.parametrize("key", ["mlp", "res_mlp", "gat", "gps"])
     def test_every_network_scores_every_node_of_every_user(self, cfg, key):
         locations, users = make_survey()
         scorer = build_scorer(cfg.models[key], DEFAULT_FEATURES, locations, make_schema(), HOME_PE)
         batch = join_users(locations, users)
 
         assert scorer(locations, batch).shape == (users.num_users, locations.num_nodes)
+
+    def test_the_home_features_hold_the_node_input_of_each_users_home_at_every_node(self):
+        locations, users = make_survey()
+        schema = make_schema()
+        batch = join_users(locations, users)
+        node_encoder = build_node_feature_encoder(DEFAULT_FEATURES, locations, schema, None).eval()
+
+        home_x = HomeNodeFeatures(node_encoder)(locations, batch)
+        expected = node_encoder(locations)[batch.home_node]
+
+        for node in range(locations.num_nodes):
+            torch.testing.assert_close(home_x[:, node], expected)
+
+    def test_the_home_features_widen_the_input_by_the_node_input(self):
+        locations, _ = make_survey()
+        schema = make_schema()
+        no_home = InputFeatures(use_home_features=False)
+
+        plain = build_feature_encoder(no_home, locations, schema, HOME_PE)
+        encoder = build_feature_encoder(DEFAULT_FEATURES, locations, schema, HOME_PE)
+        node_encoder = build_node_feature_encoder(DEFAULT_FEATURES, locations, schema, None)
+
+        assert encoder.out_dim - plain.out_dim == node_encoder.out_dim
+
+    def test_the_two_tower_model_scores_without_the_home_embedding(self, cfg):
+        locations, users = make_survey()
+        no_home = InputFeatures(use_home_features=False)
+        scorer = build_scorer(cfg.models.two_tower, no_home, locations, make_schema(), HOME_PE)
+        batch = join_users(locations, users)
+
+        assert scorer(locations, batch).shape == (users.num_users, locations.num_nodes)
+
+    def test_a_two_tower_model_without_demographics_or_home_raises(self, cfg):
+        features = InputFeatures(use_demographics=False, use_home_features=False)
+
+        with pytest.raises(ValueError, match="user tower"):
+            scorer_of(cfg.models.two_tower, features)
 
     def test_gat_norm_follows_the_config(self, cfg):
         normed = scorer_of(cfg.models.gat)
@@ -510,6 +554,14 @@ EXPECTED_VARIANTS = {
     "demographics_ablation": ["MLP", "MLP-nodemo", "GATv2-2", "GATv2-2-nodemo"],
     "depth_sweep": ["MLP", "GATv2-1", "GATv2-2", "GATv2-4", "GATv2-8"],
     "headline": ["MLP", "GATv2-2", "TwoTower-4", "HomeZoneMF"],
+    "home_features": [
+        "MLP-nohome",
+        "MLP",
+        "ResMLP-2-nohome",
+        "ResMLP-2",
+        "TwoTower-4-nohome-nocontig-norail",
+        "TwoTower-4-nocontig-norail",
+    ],
     "network_hops": ["MLP", "MLP-nonet", "MLP-nohpe"],
     "travel_times": ["MLP", "MLP-nott", "TwoTower-4", "TwoTower-4-nott"],
     "rail_redundancy": [

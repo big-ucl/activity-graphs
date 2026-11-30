@@ -1,4 +1,4 @@
-"""PyTorch GNN architectures: GAT (primary), GraphTransformer, NodeMLP, and helpers."""
+"""PyTorch GNN architectures: GAT (primary), GraphTransformer, NodeMLP, ResMLP, and helpers."""
 
 import functools
 import itertools
@@ -26,7 +26,7 @@ class ConvStack(torch.nn.Module):
         in_channels: int,
         hidden_channels: int,
         out_channels: int,
-        conv: Callable[..., pyg.nn.conv.MessagePassing],
+        conv: Callable[..., Module],
         dropout: float = 0.2,
         residuals: bool = False,
         norm: Callable[[int], Module] | None = None,
@@ -142,6 +142,68 @@ class GAT(torch.nn.Module):
         x = self.convs(x, edge_index, edge_attr)
 
         x = torch.cat([x, x_skip], dim=1)
+        x = self.post_lin(x, edge_index)
+
+        return x
+
+
+class SelfLoopLinear(torch.nn.Module):
+    """The map applied by a ``GATv2Conv`` to a node with only self-loops, i.e. a linear layer.
+
+    Args:
+        in_channels: Node input width.
+        out_channels: Node output width.
+    """
+
+    def __init__(self, in_channels: int, out_channels: int):
+        super().__init__()
+        self.linear = pyg.nn.Linear(in_channels, out_channels, weight_initializer="glorot", bias_initializer="zeros")
+
+    def forward(self, x: Tensor, edge_index: Tensor | None = None) -> Tensor:
+        """Return the output of each node, ``[..., out_channels]``. The edges are ignored."""
+        return self.linear(x)
+
+
+class ResMLP(torch.nn.Module):
+    """Equivalent to a``GAT`` with no edges: node-wise MLP with residual linear layers and skip of raw input to the post-MLP."""
+
+    def __init__(
+        self,
+        num_pre_layers: int,
+        num_res_layers: int,
+        num_post_layers: int,
+        in_channels: int,
+        hidden_channels: int,
+        out_channels: int,
+        dropout: float = 0.2,
+        residuals: bool = False,
+        norm: Callable[[int], Module] | None = None,
+    ):
+        super().__init__()
+
+        self.pre_lin = NodeMLP(num_pre_layers, in_channels, hidden_channels, hidden_channels, dropout)
+        self.layers = ConvStack(
+            num_res_layers,
+            hidden_channels,
+            hidden_channels,
+            hidden_channels,
+            conv=SelfLoopLinear,
+            dropout=dropout,
+            residuals=residuals,
+            norm=norm,
+        )
+        self.post_lin = NodeMLP(num_post_layers, hidden_channels + in_channels, hidden_channels, out_channels, dropout)
+
+    def forward(
+        self, x: torch.Tensor, edge_index: torch.Tensor | None = None, edge_attr: torch.Tensor | None = None, batch=None
+    ) -> torch.Tensor:
+        """Return one output per node, shape ``(num_nodes, out_channels)``. The edges are ignored."""
+        x_skip = x
+
+        x = self.pre_lin(x, edge_index)
+        x = self.layers(x, edge_index)
+
+        x = torch.cat([x, x_skip], dim=-1)
         x = self.post_lin(x, edge_index)
 
         return x

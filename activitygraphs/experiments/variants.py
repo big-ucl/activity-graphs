@@ -1,5 +1,6 @@
 """Model variants: an architecture from ``cfg.models`` paired with its input features, and the name it is reported under."""
 
+import dataclasses
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ FEATURE_SUFFIXES = {
     "use_access": "noacc",
     "use_network_hops": "nonet",
     "use_tt": "nott",
+    "use_home_features": "nohome",
     "use_contiguity_edges": "nocontig",
     "use_rail_edges": "norail",
     "use_rail_pairs": "randrail",
@@ -96,16 +98,7 @@ def variant_hyperparams(variant: Variant) -> dict:
     """Collect the architecture config and the input flags of ``variant``, as logged to W&B."""
     features = variant.features
 
-    return {
-        "architecture": OmegaConf.to_container(variant.model, resolve=True),
-        "use_dist": features.use_dist,
-        "use_home_pe": features.use_home_pe,
-        "use_demographics": features.use_demographics,
-        "use_rwpe": features.use_rwpe,
-        "use_access": features.use_access,
-        "use_network_hops": features.use_network_hops,
-        "use_tt": features.use_tt,
-    }
+    return {"architecture": OmegaConf.to_container(variant.model, resolve=True), **dataclasses.asdict(features)}
 
 
 def check_distinct_names(names: list[str]) -> None:

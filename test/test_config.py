@@ -14,6 +14,7 @@ from activitygraphs.config import (
     GPSConfig,
     HomeZoneMFConfig,
     MLPConfig,
+    ResMLPConfig,
     THATSDataConfig,
     TPGDataConfig,
     TTSDataConfig,
@@ -32,6 +33,7 @@ DATA_CONFIGS = {
 }
 MODEL_CONFIGS = {
     "mlp": MLPConfig,
+    "res_mlp": ResMLPConfig,
     "gat": GATConfig,
     "gps": GPSConfig,
     "home_zone_mf": HomeZoneMFConfig,

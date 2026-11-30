@@ -13,6 +13,7 @@ from activitygraphs.config import (
     HomeZoneMFConfig,
     MLPConfig,
     ModelConfig,
+    ResMLPConfig,
     TwoTowerConfig,
 )
 from activitygraphs.datasets.locations import Locations
@@ -30,7 +31,7 @@ from activitygraphs.models.features import (
     build_feature_encoder,
     build_node_feature_encoder,
 )
-from activitygraphs.models.networks import GAT, GraphTransformer, NodeMLP
+from activitygraphs.models.networks import GAT, GraphTransformer, NodeMLP, ResMLP
 from activitygraphs.models.schema_encoder import SchemaEncoder
 from activitygraphs.models.scorers import EncodedScorer, GraphScorer, NodeScorer, Scorer
 from activitygraphs.models.two_tower import LocationBias, MLPBias, NodeBias, NodeTower, TwoTowerScorer, UserTower
@@ -113,8 +114,7 @@ def _build_gat(config: GATConfig, sizes: NetworkSizes) -> GAT:
     Raises:
         KeyError: If ``config.norm`` is neither None nor a key of ``NORMS``.
     """
-    if config.norm is not None and config.norm not in NORMS:
-        raise KeyError(f"No normalisation registered under {config.norm!r}, expected one of {sorted(NORMS)}")
+    norm = _lookup_norm(config.norm)
 
     return GAT(
         num_pre_layers=config.num_pre_layers,
@@ -126,7 +126,28 @@ def _build_gat(config: GATConfig, sizes: NetworkSizes) -> GAT:
         edge_dim=sizes.edge_dim,
         dropout=config.dropout,
         residuals=config.residuals,
-        norm=None if config.norm is None else NORMS[config.norm],
+        norm=norm,
+    )
+
+
+def _build_res_mlp(config: ResMLPConfig, sizes: NetworkSizes) -> ResMLP:
+    """Instantiate a ``ResMLP`` from ``config``, sized by ``sizes``.
+
+    Raises:
+        KeyError: If ``config.norm`` is neither None nor a key of ``NORMS``.
+    """
+    norm = _lookup_norm(config.norm)
+
+    return ResMLP(
+        num_pre_layers=config.num_pre_layers,
+        num_res_layers=config.num_res_layers,
+        num_post_layers=config.num_post_layers,
+        in_channels=sizes.in_channels,
+        hidden_channels=config.hidden_channels,
+        out_channels=sizes.out_channels,
+        dropout=config.dropout,
+        residuals=config.residuals,
+        norm=norm,
     )
 
 
@@ -211,7 +232,8 @@ def _build_two_tower_scorer(
     Features inputs are given to the model components as follows:
     - Node tower: accessibility features (``use_access``) and random-walk PE (``use_rwpe``), and messages passed over
       the contiguity edges (``use_contiguity_edges``) and the rail edges (``use_rail_edges``).
-    - User tower: user attributes (``use_demographics``)
+    - User tower: user attributes (``use_demographics``) and the node embedding of the user's home
+      (``use_home_features``).
     - Pairwise block: home-anchored PE (``use_home_pe``, over the network hops with ``use_network_hops``),
       distance from home (``use_dist``) and travel times from home (``use_tt``).
 
@@ -240,9 +262,11 @@ def _build_two_tower_scorer(
     node_tower = NodeTower(node_encoder, node_network, edge_encoder)
 
     attributes = SchemaEncoder(schema.user_attributes) if features.use_demographics else None
-    user_in_channels = embedding_dim + (0 if attributes is None else attributes.out_dim)
+    attributes_dim = 0 if attributes is None else attributes.out_dim
+    home_dim = embedding_dim if features.use_home_features else 0
+    user_in_channels = attributes_dim + home_dim
     user_network = NodeMLP(two_tower.num_user_layers, user_in_channels, hidden_channels, embedding_dim, dropout)
-    user_tower = UserTower(user_network, attributes)
+    user_tower = UserTower(user_network, attributes, features.use_home_features)
 
     pair_sources: list[FeatureSource] = []
     if two_tower.pair_location_features:
@@ -296,6 +320,20 @@ def _build_graph_scorer(encoder: FeatureEncoder, network: torch.nn.Module, edge_
     return GraphScorer(encoder, network, edge_encoder)
 
 
+def _lookup_norm(norm: str | None) -> Callable[[int], torch.nn.Module] | None:
+    """Return the normalisation registered in ``NORMS`` under ``norm``, or None when ``norm`` is None.
+
+    Raises:
+        KeyError: If ``norm`` is neither None nor a key of ``NORMS``.
+    """
+    if norm is None:
+        return None
+    if norm not in NORMS:
+        raise KeyError(f"No normalisation registered under {norm!r}, expected one of {sorted(NORMS)}")
+
+    return NORMS[norm]
+
+
 def _lookup_architecture(config: ModelConfig) -> ScorerBuilder:
     """Return the scorer builder registered in ``BUILDERS`` under ``config.architecture``.
 
@@ -310,6 +348,7 @@ def _lookup_architecture(config: ModelConfig) -> ScorerBuilder:
 
 BUILDERS: dict[str, ScorerBuilder] = {
     "mlp": _encoded_scorer(_build_mlp, _build_node_scorer),
+    "res_mlp": _encoded_scorer(_build_res_mlp, _build_node_scorer),
     "gat": _encoded_scorer(_build_gat, _build_graph_scorer),
     "gps": _encoded_scorer(_build_gps, _build_graph_scorer),
     "home_zone_mf": _build_home_zone_mf,

@@ -9,6 +9,7 @@ from activitygraphs.datasets.batch import UserBatch
 from activitygraphs.training.losses import (
     _bpr_loss,
     _dense_bpr_loss,
+    _multinomial_loss,
     _rank_negative_weight,
     _softmax_loss,
     build_loss,
@@ -111,6 +112,56 @@ class TestSoftmaxLoss:
     def test_a_batch_without_a_visit_gives_a_zero_attached_to_the_logits(self):
         logits = torch.zeros(2, 3, requires_grad=True)
         loss = _softmax_loss(logits, _visits_batch(torch.zeros(2, 3)))
+
+        assert float(loss.detach()) == 0.0
+        assert loss.requires_grad
+
+
+def test_multinomial_selects_checkpoints_on_the_average_recall_at_the_budget():
+    loss = build_loss(LossConfig(type="multinomial"), max_recall_k=50)
+    assert (loss.monitor, loss.monitor_mode) == ("val_avg_recall@50", "max")
+
+
+def _home_visits_batch(visited: torch.Tensor, home_node: torch.Tensor) -> UserBatch:
+    is_home = torch.nn.functional.one_hot(home_node, visited.shape[1]).bool()
+    return cast(UserBatch, SimpleNamespace(visited=visited, is_home=is_home))
+
+
+class TestMultinomialLoss:
+    def test_each_away_visit_competes_with_every_node_but_home(self):
+        logits = torch.tensor([[5.0, 2.0, 1.0, 0.0, -1.0]])
+        visited = torch.tensor([[1.0, 1.0, 1.0, 0.0, 0.0]])
+
+        loss = _multinomial_loss(logits, _home_visits_batch(visited, torch.tensor([0])))
+        log_probs = torch.log_softmax(torch.tensor([2.0, 1.0, 0.0, -1.0]), dim=0)
+        expected = -log_probs[:2].mean()
+
+        assert loss == pytest.approx(float(expected), abs=1e-6)
+
+    def test_it_ignores_the_score_of_home(self):
+        logits = torch.randn(2, 5)
+        visited = torch.tensor([[1.0, 0, 1, 0, 0], [0, 1.0, 1, 0, 1]])
+        batch = _home_visits_batch(visited, torch.tensor([0, 1]))
+
+        raised_home = logits.clone()
+        raised_home[0, 0] += 10.0
+        raised_home[1, 1] -= 10.0
+
+        torch.testing.assert_close(_multinomial_loss(logits, batch), _multinomial_loss(raised_home, batch))
+
+    def test_it_is_invariant_to_a_per_user_constant(self):
+        logits = torch.randn(2, 6)
+        visited = torch.tensor([[1.0, 0, 0, 1, 0, 0], [0, 1.0, 0, 0, 1, 0]])
+        batch = _home_visits_batch(visited, torch.tensor([0, 1]))
+
+        shifted = logits + torch.tensor([[3.7], [-2.0]])
+
+        torch.testing.assert_close(_multinomial_loss(logits, batch), _multinomial_loss(shifted, batch))
+
+    def test_a_batch_with_home_visits_alone_gives_a_zero_attached_to_the_logits(self):
+        logits = torch.zeros(2, 3, requires_grad=True)
+        visited = torch.tensor([[1.0, 0, 0], [0, 0, 1.0]])
+        loss = _multinomial_loss(logits, _home_visits_batch(visited, torch.tensor([0, 2])))
 
         assert float(loss.detach()) == 0.0
         assert loss.requires_grad

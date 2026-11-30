@@ -1,4 +1,4 @@
-"""Losses for per-user node-score: BCE, Pairwise ranking (BPR) and a softmax over the nodes."""
+"""Losses for per-user node-score: BCE, Pairwise ranking (BPR), a softmax over the nodes and a multinomial logit."""
 
 from dataclasses import dataclass
 from typing import Literal, Protocol
@@ -37,6 +37,8 @@ def build_loss(cfg: LossConfig, max_recall_k: int) -> Loss:
         return _build_bpr_loss(cfg, max_recall_k)
     if cfg.type == "softmax":
         return _build_softmax_loss(max_recall_k)
+    if cfg.type == "multinomial":
+        return _build_multinomial_loss(max_recall_k)
 
     raise ValueError(f"Unknown loss type {cfg.type}")
 
@@ -106,6 +108,41 @@ def _softmax_loss(
     neg_logits = logits.masked_fill(pos_mask, float("-inf"))
     neg_logsumexp = torch.logsumexp(neg_logits, dim=1, keepdim=True)
     log_probs = logits - torch.logaddexp(logits, neg_logsumexp)
+
+    return -log_probs[pos_mask].mean()
+
+
+def _build_multinomial_loss(max_recall_k: int) -> Loss:
+    return Loss(
+        name="multinomial", loss_fn=_multinomial_loss, monitor=f"val_avg_recall@{max_recall_k}", monitor_mode="max"
+    )
+
+
+def _multinomial_loss(
+    logits: torch.Tensor,
+    batch: UserBatch,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
+    """Mean negative log-probability of each visited node other than home, in a softmax over every node but home.
+
+    Each visit is one choice among all the nodes of the user other than home, the other visited nodes included.
+
+    Args:
+        logits: Score of every node for every user, ``[num_users, num_nodes]``.
+        batch: The batch whose visits and home nodes label ``logits``.
+        generator: Unused, as the loss draws no sample.
+
+    Returns:
+        Scalar loss, the mean over every visited node other than home of every user. A batch without such a visit
+        gives a zero still attached to ``logits``.
+    """
+    is_home = batch.is_home.bool()
+    pos_mask = (batch.visited > 0.5) & ~is_home
+    if not pos_mask.any():
+        return logits.sum() * 0.0
+
+    away_logits = logits.masked_fill(is_home, float("-inf"))
+    log_probs = torch.log_softmax(away_logits, dim=1)
 
     return -log_probs[pos_mask].mean()
 

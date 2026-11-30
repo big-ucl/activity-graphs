@@ -31,6 +31,8 @@ class InputFeatures:
         use_access: Append the accessibility features of each node to its features.
         use_network_hops: Instead of counting using contiguity edges in ``home_pe``, use all edge types (contiguity, rail) .
         use_tt: Append the travel time and reachability by each mode from home to each node's features.
+        use_home_features: Give the model the node-level features of each user's home: appended to each node's
+            features, or fed to the user tower of the two-tower model.
         use_contiguity_edges: Pass messages over the contiguity edges. Ignored for models without message passing.
             Other uses (RWPE, home-anchored PE, evaluation, ...) still read the contiguity edges.
         use_rail_edges: Pass messages over the rail edges. Ignored for models without message passing.
@@ -47,6 +49,7 @@ class InputFeatures:
     use_access: bool = True
     use_network_hops: bool = True
     use_tt: bool = True
+    use_home_features: bool = True
     use_contiguity_edges: bool = True
     use_rail_edges: bool = True
     use_rail_pairs: bool = True
@@ -293,6 +296,24 @@ class NodeFeatureEncoder(torch.nn.Module):
         return torch.cat(source_inputs, dim=-1)
 
 
+class HomeNodeFeatures(FeatureSource):
+    """Encodes the node-level input of each user's home, the same at every node of the user.
+
+    Args:
+        encoder: Encodes the node-level input of every node.
+    """
+
+    def __init__(self, encoder: NodeFeatureEncoder):
+        super().__init__()
+        self.encoder = encoder
+        self.out_dim = encoder.out_dim
+
+    def forward(self, locations: Locations, batch: UserBatch) -> Tensor:
+        """Return the node-level input of each user's home at every node, ``[num_users, num_nodes, out_dim]``."""
+        home_x = self.encoder(locations)[batch.home_node]
+        return home_x.unsqueeze(1).expand(-1, batch.num_nodes, -1)
+
+
 class EdgeSource(torch.nn.Module):
     """Extracts the edges of one kind, ``locations.edges[kind]``.
 
@@ -365,10 +386,11 @@ def build_feature_encoder(
     The column order goes:
       1. node features (location and accessibility features and random-walk PE), as in ``build_node_feature_encoder``,
       2. per-user node features,
-      3. home-anchored PE, over the network hops when ``features.use_network_hops`` is set,
-      4. demographics,
-      5. distance from home, and
-      6. travel times from home.
+      3. node features of the user's home, the same columns as 1.,
+      4. home-anchored PE, over the network hops when ``features.use_network_hops`` is set,
+      5. demographics,
+      6. distance from home, and
+      7. travel times from home.
 
     Args:
         features: The input features to encode.
@@ -381,6 +403,9 @@ def build_feature_encoder(
         UserNodeFeatures(schema.user_nodes),
     ]
 
+    if features.use_home_features:
+        home_encoder = NodeFeatureEncoder(_node_sources(features, locations, schema))
+        sources.append(HomeNodeFeatures(home_encoder))
     if features.use_home_pe:
         sources.append(HomeAnchoredPE(home_pe_cfg.bins, home_pe_cfg.max_hops, features.use_network_hops))
     if features.use_demographics:

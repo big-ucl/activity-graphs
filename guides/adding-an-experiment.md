@@ -32,7 +32,7 @@ sets `models.gat.num_gcn_layers: 2`.
 
 Each entry of `variants` is typed by `VariantConfig` (`activitygraphs/config.py`) and has four keys:
 
-- `model`: the key of the architecture in `cfg.models`, such as `mlp`, `gat`, `gps`, `two_tower` or `home_zone_mf`.
+- `model`: the key of the architecture in `cfg.models`, such as `mlp`, `res_mlp`, `gat`, `gps`, `two_tower` or `home_zone_mf`.
 - `set`: model config fields overridden for this variant, such as `{ bias: node }`.
 - `features`: flags of `InputFeatures` overridden for this variant, such as `{ use_demographics: false }`. Every flag
   is on by default: the home-anchored PE, the distance from home, the demographics, and the random-walk PE.
