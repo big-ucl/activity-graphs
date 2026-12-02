@@ -12,6 +12,7 @@ from activitygraphs.datasets.locations import Locations
 from activitygraphs.models.features import EdgeEncoder, FeatureEncoder, NodeFeatureEncoder
 from activitygraphs.models.schema_encoder import SchemaEncoder
 from activitygraphs.models.scorers import Scorer
+from activitygraphs.surveys.demographics import HOUSEHOLD_ANCHOR_KINDS, OWN_ANCHOR_KINDS, anchor_kind_idx
 
 
 class NodeTower(torch.nn.Module):
@@ -38,14 +39,17 @@ class NodeTower(torch.nn.Module):
 
 
 class UserTower(torch.nn.Module):
-    """Embeds each user from the user's attributes and the node embeddings of the user's home and anchors.
+    """Embeds each user from the user's attributes, household, and the node embeddings of the user's home and anchors.
 
     Args:
         network: Maps the user input, ``[num_users, in_dim]``, to the user embedding, ``[num_users, d]``, such as
             ``NodeMLP``.
         attributes: Encodes the user attributes. None leaves them out.
         use_home: Feed the node embedding of the user's home to ``network``.
-        anchor_status: Encodes the anchor statuses. None leaves out the anchor statuses and the anchor embeddings.
+        anchor_status: Encodes the anchor statuses. None leaves out the anchor statuses and the embeddings of the
+            anchors of ``OWN_ANCHOR_KINDS``.
+        use_household: Feed the household composition and the embeddings of the anchors of ``HOUSEHOLD_ANCHOR_KINDS``
+            to ``network``.
     """
 
     def __init__(
@@ -54,12 +58,16 @@ class UserTower(torch.nn.Module):
         attributes: SchemaEncoder | None,
         use_home: bool,
         anchor_status: SchemaEncoder | None,
+        use_household: bool,
     ):
         super().__init__()
         self.network = network
         self.attributes = attributes
         self.use_home = use_home
         self.anchor_status = anchor_status
+        self.use_household = use_household
+        self.own_kind_idx = anchor_kind_idx(OWN_ANCHOR_KINDS)
+        self.household_kind_idx = anchor_kind_idx(HOUSEHOLD_ANCHOR_KINDS)
 
     def forward(self, batch: UserBatch, home_embedding: Tensor, anchor_embedding: Tensor) -> Tensor:
         """Return the embedding of every user of ``batch``, ``[num_users, d]``.
@@ -67,8 +75,8 @@ class UserTower(torch.nn.Module):
         Args:
             batch: The batch of users.
             home_embedding: Node embedding of each user's home, ``[num_users, d]``.
-            anchor_embedding: Node embedding of each user's anchor of each kind, 0 where the user has none,
-                ``[num_users, num_anchor_kinds, d]``.
+            anchor_embedding: Node embedding of each user's anchor of each kind of ``ANCHOR_KINDS``, 0 where the user
+                has none, ``[num_users, num_anchor_kinds, d]``.
         """
         user_inputs = []
         if self.attributes is not None:
@@ -77,8 +85,13 @@ class UserTower(torch.nn.Module):
             user_inputs.append(home_embedding)
         if self.anchor_status is not None:
             no_numeric = home_embedding.new_zeros((batch.num_users, 0))
+            own_embedding = anchor_embedding[:, self.own_kind_idx]
             user_inputs.append(self.anchor_status(no_numeric, batch.anchor_status))
-            user_inputs.append(anchor_embedding.flatten(start_dim=1))
+            user_inputs.append(own_embedding.flatten(start_dim=1))
+        if self.use_household:
+            household_embedding = anchor_embedding[:, self.household_kind_idx]
+            user_inputs.append(batch.household)
+            user_inputs.append(household_embedding.flatten(start_dim=1))
 
         x = torch.cat(user_inputs, dim=-1)
         return self.network(x, None)

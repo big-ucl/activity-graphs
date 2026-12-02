@@ -26,6 +26,7 @@ class UserRows(NamedTuple):
         anchor_nodes: Anchor node of each kind, -1 for none, int64, ``[num_anchor_kinds]``, or with a leading
             ``num_users`` collated.
         anchor_status: Anchor status codes, int64, ``[num_anchor_status]``, or with a leading ``num_users`` collated.
+        household: Household composition, ``[num_household]``, or with a leading ``num_users`` collated.
     """
 
     user_idx: Tensor
@@ -35,6 +36,7 @@ class UserRows(NamedTuple):
     attributes_cat: Tensor
     anchor_nodes: Tensor
     anchor_status: Tensor
+    household: Tensor
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,7 @@ class UserBatch:
         anchor_nodes: Anchor node of each user for each kind of ``ANCHOR_KINDS``, -1 for none, int64,
             ``[num_users, num_anchor_kinds]``.
         anchor_status: Anchor status codes of each user, int64, ``[num_users, num_anchor_status]``.
+        household: Household composition of each user, as fed to the model, ``[num_users, num_household]``.
         has_anchor: Whether each user has an anchor of each kind, bool, ``[num_users, num_anchor_kinds]``.
         anchor_distance: Distance from each anchor of the user to each node, as fed to the model, 0 where the user
             has no anchor of that kind, ``[num_users, num_anchor_kinds, num_nodes]``.
@@ -83,6 +86,7 @@ class UserBatch:
     attributes_cat: Tensor
     anchor_nodes: Tensor
     anchor_status: Tensor
+    household: Tensor
     has_anchor: Tensor
     anchor_distance: Tensor
     anchor_distance_m: Tensor
@@ -122,6 +126,7 @@ class UserBatch:
             attributes_cat=rows.attributes_cat,
             anchor_nodes=rows.anchor_nodes,
             anchor_status=rows.anchor_status,
+            household=rows.household,
             has_anchor=has_anchor,
             anchor_distance=anchor_distance,
             anchor_distance_m=anchor_distance_m,

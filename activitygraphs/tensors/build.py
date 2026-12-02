@@ -18,7 +18,7 @@ from activitygraphs.graph.rail import EDGE_INDEX_NAMES, RAIL_EDGE_SCHEMA
 from activitygraphs.graph.travel_times import TRAVEL_TIME_SCHEMA
 from activitygraphs.schema import ColumnKind, ColumnSpec, DatasetSchema, EdgeKind, TensorSchema, infer_schema
 from activitygraphs.surveys.base import SurveyData
-from activitygraphs.surveys.demographics import ANCHOR_KINDS
+from activitygraphs.surveys.demographics import ANCHOR_KINDS, OWN_ANCHOR_KINDS
 from activitygraphs.surveys.overture import LAND_USE_PREFIX, POI_PREFIX
 from activitygraphs.surveys.registry import load_survey
 from activitygraphs.surveys.statistics import AREA_COLUMN
@@ -103,30 +103,66 @@ def _build_visit_labels(survey: SurveyData, purposes: Collection[Purpose]) -> to
     return _build_user_node_indicator(survey, visits, "is_visited")
 
 
-def _build_anchor_nodes(survey: SurveyData) -> torch.Tensor:
+def _build_anchor_nodes(survey: SurveyData, home_node: torch.Tensor, distance_m: torch.Tensor) -> torch.Tensor:
     """Build the anchor node of each user for each kind of ``ANCHOR_KINDS``, -1 where the user has none.
+
+    When a user has several anchors of one kind, the anchor nearest to the user's home is kept. Among anchors at the same
+    distance, the one with the lowest node index is kept.
+
+    Args:
+        survey: The survey whose users and anchor locations are read.
+        home_node: Home node of each user, in the order of ``survey.user_ids``, ``[n_users]``.
+        distance_m: Distance in metres between every pair of nodes, ``[n_nodes, n_nodes]``.
 
     Returns:
         Int64 tensor of shape ``[n_users, n_anchor_kinds]``.
 
     Raises:
-        ValueError: A user has more than one anchor of a kind.
+        ValueError: A user has more than one anchor of a kind of ``OWN_ANCHOR_KINDS``.
     """
     location_to_node = {loc_id: node_idx for node_idx, loc_id in enumerate(survey.locations_df["loc_id"])}
     anchors = survey.anchor_locations.filter(pl.col("loc_id").is_in(list(location_to_node)))
-    if anchors.select("user_id", "kind").is_duplicated().any():
+    own_anchors = anchors.filter(pl.col("kind").is_in(OWN_ANCHOR_KINDS))
+    if own_anchors.select("user_id", "kind").is_duplicated().any():
         raise ValueError("A user has more than one anchor of a kind.")
 
-    users = survey.user_ids.to_frame()
-    columns = []
-    for kind in ANCHOR_KINDS:
-        kind_nodes = anchors.filter(kind=kind).select(
-            "user_id", node=pl.col("loc_id").replace_strict(location_to_node, return_dtype=pl.Int64)
-        )
-        user_nodes = users.join(kind_nodes, on="user_id", how="left", maintain_order="left")
-        columns.append(torch.tensor(user_nodes["node"].fill_null(-1).to_numpy(), dtype=torch.long))
+    user_rows = survey.user_ids.to_frame().with_row_index("user_row")
+    anchor_rows = anchors.join(user_rows, on="user_id").select(
+        pl.col("user_row").cast(pl.Int64),
+        "kind",
+        node=pl.col("loc_id").replace_strict(location_to_node, return_dtype=pl.Int64),
+    )
+    row_idx = torch.tensor(anchor_rows["user_row"].to_numpy(), dtype=torch.long)
+    node_idx = torch.tensor(anchor_rows["node"].to_numpy(), dtype=torch.long)
+    home_distance_m = pl.Series(distance_m[home_node[row_idx], node_idx].numpy())
+    nearest_anchors = (
+        anchor_rows
+        .with_columns(home_distance_m=home_distance_m)
+        .sort("user_row", "kind", "home_distance_m", "node")
+        .unique(["user_row", "kind"], keep="first", maintain_order=True)
+    )
 
-    return torch.stack(columns, dim=1)
+    anchor_nodes = torch.full((len(survey.user_ids), len(ANCHOR_KINDS)), -1, dtype=torch.long)
+    for kind_idx, kind in enumerate(ANCHOR_KINDS):
+        kind_anchors = nearest_anchors.filter(kind=kind)
+        kind_row_idx = torch.tensor(kind_anchors["user_row"].to_numpy(), dtype=torch.long)
+        kind_node_idx = torch.tensor(kind_anchors["node"].to_numpy(), dtype=torch.long)
+        anchor_nodes[kind_row_idx, kind_idx] = kind_node_idx
+
+    return anchor_nodes
+
+
+def _build_household(survey: SurveyData) -> torch.Tensor:
+    """Build the household composition of each user, following ``survey.household_schema``.
+
+    Returns:
+        Float32 tensor of shape ``[n_users, n_household]``; zero columns if the survey has no household composition.
+    """
+    names = survey.household_schema.names
+    if not names:
+        return torch.empty((len(survey.user_ids), 0), dtype=torch.float32)
+
+    return torch.tensor(survey.users_df.select(names).to_numpy(), dtype=torch.float32)
 
 
 def _build_anchor_status(survey: SurveyData) -> torch.Tensor:
@@ -359,14 +395,16 @@ def build_tensors(survey: SurveyData, graph: GraphTables) -> SurveyTensors:
     )
 
     attributes, attributes_cat = _build_user_attributes(survey)
+    home_node = _build_home_nodes(survey)
     users = UserTensors(
-        home_node=_build_home_nodes(survey),
+        home_node=home_node,
         visited=_build_visit_labels(survey, TARGET_PURPOSES),
         attributes=attributes,
         attributes_cat=attributes_cat,
         group_ids=_build_group_ids(survey),
-        anchor_nodes=_build_anchor_nodes(survey),
+        anchor_nodes=_build_anchor_nodes(survey, home_node, locations.distance_m),
         anchor_status=_build_anchor_status(survey),
+        household=_build_household(survey),
         user_ids=_build_user_ids(survey),
     )
 
@@ -436,6 +474,7 @@ def _build_schema(survey: SurveyData, nodes_gdf: gpd.GeoDataFrame, node_feature_
         user_nodes=USER_NODE_SCHEMA,
         user_attributes=survey.demographics_schema,
         anchor_status=survey.anchor_status_schema,
+        household=survey.household_schema,
         distances=DISTANCE_SCHEMA,
         travel_times=TRAVEL_TIME_SCHEMA,
         targets=TARGET_SCHEMA,

@@ -32,12 +32,15 @@ from activitygraphs.surveys.base import (
     SurveyData,
     SurveyLoader,
     build_special_locations,
+    household_anchor_lists,
     user_anchor_locations,
 )
 from activitygraphs.surveys.demographics import (
     ANCHOR_STATUS_SCHEMA,
     DEMOGRAPHICS_SCHEMA,
+    HOUSEHOLD_SCHEMA,
     INCOME_QUARTILES,
+    household_counts,
     quantile_bands,
     vehicle_band,
 )
@@ -205,6 +208,11 @@ class CMAPSurvey(SurveyData, DataFrameStore):
     def anchor_status_schema(self) -> TensorSchema:
         """Schema of the anchor status columns in ``users_df``, in tensor column order."""
         return ANCHOR_STATUS_SCHEMA
+
+    @property
+    def household_schema(self) -> TensorSchema:
+        """Schema of the household composition columns in ``users_df``, in tensor column order."""
+        return HOUSEHOLD_SCHEMA
 
     @cached_property
     def anchor_locations(self) -> pl.DataFrame:
@@ -468,6 +476,8 @@ def _build_cmap_users(
         work_loc_id=pl.when(pl.col("work_status").is_in(["fixed", "hybrid"])).then(pl.col("work_zone")),
         study_loc_id=pl.when(pl.col("study_status") == "fixed").then(pl.col("study_zone")),
     ).drop("job_type", "work_tract", "school_tract", "work_zone", "study_zone")
+    persons_df = persons_df.join(household_counts(persons_df), on="hh_id", how="left")
+    persons_df = persons_df.join(household_anchor_lists(persons_df), on="user_id", how="left")
 
     # Filter out users which have only journeys to NA
     journey_user_ids = user_journeys_df.filter((pl.col("dep_loc_id") != NA) | (pl.col("arr_loc_id") != NA))

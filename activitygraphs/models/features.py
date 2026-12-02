@@ -13,7 +13,7 @@ from activitygraphs.datasets.batch import UserBatch
 from activitygraphs.datasets.locations import Locations
 from activitygraphs.models.schema_encoder import SchemaEncoder
 from activitygraphs.schema import DatasetSchema, EdgeKind, TensorSchema
-from activitygraphs.surveys.demographics import ANCHOR_KINDS
+from activitygraphs.surveys.demographics import HOUSEHOLD_ANCHOR_KINDS, OWN_ANCHOR_KINDS, anchor_kind_idx
 from activitygraphs.tensors import EdgeTensors
 
 MATCHED_EDGE_BAND_M = 2500.0
@@ -39,6 +39,9 @@ class InputFeatures:
             features, or fed to the user tower of the two-tower model.
         use_anchors: Give the model each user's anchors (usual places of work and study): the anchor status of
             each kind, and for each node its distance, detour and travel times from each anchor.
+        use_household: Give the model each user's household: the number of workers and of students of the household,
+            and for each node its distance, detour and travel times from the usual places of work and study of the
+            other members.
         use_contiguity_edges: Pass messages over the contiguity edges. Ignored for models without message passing.
             Other uses (RWPE, home-anchored PE, evaluation, ...) still read the contiguity edges.
         use_rail_edges: Pass messages over the rail edges. Ignored for models without message passing.
@@ -57,6 +60,7 @@ class InputFeatures:
     use_tt: bool = True
     use_home_features: bool = True
     use_anchors: bool = True
+    use_household: bool = True
     use_contiguity_edges: bool = True
     use_rail_edges: bool = True
     use_rail_pairs: bool = True
@@ -280,8 +284,21 @@ class AnchorStatus(FeatureSource):
         return user_inputs.unsqueeze(1).expand(-1, batch.num_nodes, -1)
 
 
+class HouseholdComposition(FeatureSource):
+    """The household composition of each user as fed to the model, ``batch.household``, for every node of the user."""
+
+    def __init__(self, schema: TensorSchema):
+        super().__init__()
+        self.schema = schema
+        self.out_dim = schema.width
+
+    def forward(self, locations: Locations, batch: UserBatch) -> Tensor:
+        """Return the household composition of each user at every node, ``[num_users, num_nodes, out_dim]``."""
+        return batch.household.unsqueeze(1).expand(-1, batch.num_nodes, -1)
+
+
 class AnchorPairs(FeatureSource):
-    """Encodes each node's relation to each anchor of the user, for each kind of anchor in turn.
+    """Encodes each node's relation to each anchor of the user, for each kind of anchor of ``kinds`` in turn.
 
     For each kind, the columns are: whether the node is the anchor, the distance from the anchor as fed to the model,
     the detour through the node, then the travel times from the anchor as fed to the model. The detour is
@@ -289,32 +306,38 @@ class AnchorPairs(FeatureSource):
     no anchor of that kind.
 
     Args:
-        num_kinds: Number of kinds of anchor.
+        kinds: The kinds of anchor, each a kind of ``ANCHOR_KINDS``, in column order.
         travel_times_schema: The column schema of the travel times.
     """
 
-    def __init__(self, num_kinds: int, travel_times_schema: TensorSchema):
+    def __init__(self, kinds: Sequence[str], travel_times_schema: TensorSchema):
         super().__init__()
-        self.num_kinds = num_kinds
-        self.out_dim = num_kinds * (3 + travel_times_schema.width)
+        self.kinds = tuple(kinds)
+        self.kind_idx = anchor_kind_idx(kinds)
+        self.out_dim = len(kinds) * (3 + travel_times_schema.width)
 
     def forward(self, locations: Locations, batch: UserBatch) -> Tensor:
         """Return the anchor columns of every node for every user, ``[num_users, num_nodes, out_dim]``."""
-        has_anchor = batch.has_anchor.unsqueeze(-1)
-        node_idx = torch.arange(batch.num_nodes, device=batch.anchor_nodes.device)
-        is_anchor = (batch.anchor_nodes.unsqueeze(-1) == node_idx) & has_anchor
+        anchor_nodes = batch.anchor_nodes[:, self.kind_idx]
+        has_anchor = batch.has_anchor[:, self.kind_idx].unsqueeze(-1)
+        anchor_distance = batch.anchor_distance[:, self.kind_idx]
+        anchor_distance_m = batch.anchor_distance_m[:, self.kind_idx]
+        anchor_travel_times = batch.anchor_travel_times[:, self.kind_idx]
 
-        home_anchor_m = batch.home_distance_m.gather(1, batch.anchor_nodes.clamp(min=0)).unsqueeze(-1)
-        detour_m = batch.home_distance_m.unsqueeze(1) + batch.anchor_distance_m - home_anchor_m
+        node_idx = torch.arange(batch.num_nodes, device=anchor_nodes.device)
+        is_anchor = (anchor_nodes.unsqueeze(-1) == node_idx) & has_anchor
+
+        home_anchor_m = batch.home_distance_m.gather(1, anchor_nodes.clamp(min=0)).unsqueeze(-1)
+        detour_m = batch.home_distance_m.unsqueeze(1) + anchor_distance_m - home_anchor_m
         detour = detour_m * has_anchor / DETOUR_SCALE_M
 
         dtype = locations.x.dtype
         per_kind = torch.cat(
             [
                 is_anchor.unsqueeze(-1).to(dtype),
-                batch.anchor_distance.unsqueeze(-1),
+                anchor_distance.unsqueeze(-1),
                 detour.unsqueeze(-1).to(dtype),
-                batch.anchor_travel_times,
+                anchor_travel_times,
             ],
             dim=-1,
         )
@@ -454,8 +477,9 @@ def build_feature_encoder(
       4. home-anchored PE, over the network hops when ``features.use_network_hops`` is set,
       5. demographics,
       6. distance from home,
-      7. travel times from home, and
-      8. anchor statuses then the relation of each node to each anchor.
+      7. travel times from home,
+      8. anchor statuses then the relation of each node to each anchor, and
+      9. household composition then the relation of each node to each anchor of the other members of the household.
 
     Args:
         features: The input features to encode.
@@ -481,7 +505,10 @@ def build_feature_encoder(
         sources.append(HomeTravelTimes(schema.travel_times))
     if features.use_anchors:
         sources.append(AnchorStatus(schema.anchor_status))
-        sources.append(AnchorPairs(len(ANCHOR_KINDS), schema.travel_times))
+        sources.append(AnchorPairs(OWN_ANCHOR_KINDS, schema.travel_times))
+    if features.use_household:
+        sources.append(HouseholdComposition(schema.household))
+        sources.append(AnchorPairs(HOUSEHOLD_ANCHOR_KINDS, schema.travel_times))
 
     return FeatureEncoder(sources)
 

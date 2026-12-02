@@ -37,6 +37,7 @@ class UserFile(StrEnum):
     GROUP_IDS = "group_ids.pt"
     ANCHOR_NODES = "anchor_nodes.pt"
     ANCHOR_STATUS = "anchor_status.pt"
+    HOUSEHOLD = "household.pt"
     USER_IDS = "user_ids.parquet"
 
 
@@ -159,6 +160,7 @@ class UserTensors:
         anchor_nodes: Anchor node of each user for each kind of ``ANCHOR_KINDS``, -1 where the user has no anchor of
             that kind, int64, ``[num_users, num_anchor_kinds]``.
         anchor_status: Anchor status codes of each user, int64, ``[num_users, n_anchor_status]``.
+        household: Household composition of each user, ``[num_users, n_household]``.
         user_ids: Survey ``user_id`` and ``hh_id`` of each user, one row per user.
     """
 
@@ -169,6 +171,7 @@ class UserTensors:
     group_ids: torch.Tensor
     anchor_nodes: torch.Tensor
     anchor_status: torch.Tensor
+    household: torch.Tensor
     user_ids: pl.DataFrame
 
     @property
@@ -191,6 +194,7 @@ class UserTensors:
             UserFile.GROUP_IDS: self.group_ids,
             UserFile.ANCHOR_NODES: self.anchor_nodes,
             UserFile.ANCHOR_STATUS: self.anchor_status,
+            UserFile.HOUSEHOLD: self.household,
         }
 
     def save(self, directory: Path) -> None:
@@ -212,6 +216,7 @@ class UserTensors:
             group_ids=torch.load(directory / UserFile.GROUP_IDS, weights_only=True),
             anchor_nodes=torch.load(directory / UserFile.ANCHOR_NODES, weights_only=True),
             anchor_status=torch.load(directory / UserFile.ANCHOR_STATUS, weights_only=True),
+            household=torch.load(directory / UserFile.HOUSEHOLD, weights_only=True),
             user_ids=pl.read_parquet(directory / UserFile.USER_IDS),
         )
 
@@ -239,6 +244,7 @@ def check_tensors(locations: LocationTensors, users: UserTensors, schema: Datase
             "group_ids": users.group_ids.shape[0],
             "anchor_nodes": users.anchor_nodes.shape[0],
             "anchor_status": users.anchor_status.shape[0],
+            "household": users.household.shape[0],
             "user_ids": users.user_ids.height,
         },
     )
@@ -266,6 +272,7 @@ def check_tensors(locations: LocationTensors, users: UserTensors, schema: Datase
         **{kind.group: (edges.attr.shape[-1], 0) for kind, edges in locations.edges.items()},
         "user_attributes": (users.attributes.shape[-1], users.attributes_cat.shape[-1]),
         "anchor_status": (0, users.anchor_status.shape[-1]),
+        "household": (users.household.shape[-1], 0),
         "distances": (1, 0),
         "travel_times": (locations.travel_times_min.shape[-1], 0),
         "targets": (1, 0),
@@ -303,6 +310,7 @@ def check_tensors(locations: LocationTensors, users: UserTensors, schema: Datase
         "distance_m": locations.distance_m,
         "travel_times_min": locations.travel_times_min,
         "attributes": users.attributes,
+        "household": users.household,
     })
 
 

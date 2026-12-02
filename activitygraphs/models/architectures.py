@@ -40,7 +40,7 @@ from activitygraphs.models.schema_encoder import SchemaEncoder
 from activitygraphs.models.scorers import EncodedScorer, GraphScorer, NodeScorer, Scorer
 from activitygraphs.models.two_tower import LocationBias, MLPBias, NodeBias, NodeTower, TwoTowerScorer, UserTower
 from activitygraphs.schema import DatasetSchema
-from activitygraphs.surveys.demographics import ANCHOR_KINDS
+from activitygraphs.surveys.demographics import HOUSEHOLD_ANCHOR_KINDS, OWN_ANCHOR_KINDS
 from activitygraphs.tensors.bundles import OPPORTUNITY_COLUMNS
 
 type ScorerBuilder = Callable[[ModelConfig, InputFeatures, Locations, DatasetSchema, HomePEConfig], Scorer]
@@ -248,8 +248,9 @@ def _build_logit(
 
     The terms of each (user, node) pair are the location features, the accessibility features (``use_access``), the
     Tanner terms of the distance from home (``use_dist``), the travel times from home (``use_tt``) and the relation of
-    the node to each anchor (``use_anchors``). The user attributes (``use_demographics``) enter as main effects and
-    crossed with every term.
+    the node to each anchor (``use_anchors``) and to each anchor of the other members of the household
+    (``use_household``). The user attributes (``use_demographics``) and the household composition (``use_household``)
+    enter as main effects and crossed with every term.
 
     Raises:
         ValueError: If a flag of ``LOGIT_UNREAD_FLAGS`` differs from its default.
@@ -266,13 +267,16 @@ def _build_logit(
     if features.use_tt:
         sources.append(HomeTravelTimes(schema.travel_times))
     if features.use_anchors:
-        sources.append(AnchorPairs(len(ANCHOR_KINDS), schema.travel_times))
+        sources.append(AnchorPairs(OWN_ANCHOR_KINDS, schema.travel_times))
+    if features.use_household:
+        sources.append(AnchorPairs(HOUSEHOLD_ANCHOR_KINDS, schema.travel_times))
 
     terms = FeatureEncoder(sources)
     attributes = AttributeDummies(schema.user_attributes) if features.use_demographics else None
+    household = schema.household if features.use_household else None
     size = CompositeSize(len(OPPORTUNITY_COLUMNS))
 
-    return DestinationLogit(terms, attributes, size)
+    return DestinationLogit(terms, attributes, household, size)
 
 
 def _build_two_tower_scorer(
@@ -288,10 +292,11 @@ def _build_two_tower_scorer(
     - Node tower: accessibility features (``use_access``) and random-walk PE (``use_rwpe``), and messages passed over
       the contiguity edges (``use_contiguity_edges``) and the rail edges (``use_rail_edges``).
     - User tower: user attributes (``use_demographics``), the node embedding of the user's home
-      (``use_home_features``), and the anchor statuses and the node embedding of each anchor (``use_anchors``).
+      (``use_home_features``), the anchor statuses and the node embedding of each anchor (``use_anchors``), and the
+      household composition and the node embedding of each anchor of the other members (``use_household``).
     - Pairwise block: home-anchored PE (``use_home_pe``, over the network hops with ``use_network_hops``),
-      distance from home (``use_dist``), travel times from home (``use_tt``) and the relation of each node to each
-      anchor (``use_anchors``).
+      distance from home (``use_dist``), travel times from home (``use_tt``), the relation of each node to each
+      anchor (``use_anchors``) and to each anchor of the other members (``use_household``).
 
     Raises:
         ValueError: If ``config.bias`` is not one of ``TWO_TOWER_BIASES``, or if both ``features.use_demographics``
@@ -324,10 +329,12 @@ def _build_two_tower_scorer(
     attributes_dim = 0 if attributes is None else attributes.out_dim
     home_dim = embedding_dim if features.use_home_features else 0
     anchor_status = SchemaEncoder(schema.anchor_status) if features.use_anchors else None
-    anchors_dim = 0 if anchor_status is None else anchor_status.out_dim + len(ANCHOR_KINDS) * embedding_dim
-    user_in_channels = attributes_dim + home_dim + anchors_dim
+    anchors_dim = 0 if anchor_status is None else anchor_status.out_dim + len(OWN_ANCHOR_KINDS) * embedding_dim
+    household_anchors_dim = schema.household.width + len(HOUSEHOLD_ANCHOR_KINDS) * embedding_dim
+    household_dim = household_anchors_dim if features.use_household else 0
+    user_in_channels = attributes_dim + home_dim + anchors_dim + household_dim
     user_network = NodeMLP(two_tower.num_user_layers, user_in_channels, hidden_channels, embedding_dim, dropout)
-    user_tower = UserTower(user_network, attributes, features.use_home_features, anchor_status)
+    user_tower = UserTower(user_network, attributes, features.use_home_features, anchor_status, features.use_household)
 
     pair_sources: list[FeatureSource] = []
     if two_tower.pair_location_features:
@@ -339,7 +346,9 @@ def _build_two_tower_scorer(
     if features.use_tt:
         pair_sources.append(HomeTravelTimes(schema.travel_times))
     if features.use_anchors:
-        pair_sources.append(AnchorPairs(len(ANCHOR_KINDS), schema.travel_times))
+        pair_sources.append(AnchorPairs(OWN_ANCHOR_KINDS, schema.travel_times))
+    if features.use_household:
+        pair_sources.append(AnchorPairs(HOUSEHOLD_ANCHOR_KINDS, schema.travel_times))
 
     pair_encoder = FeatureEncoder(pair_sources) if pair_sources else None
     pair_in_channels = 2 * embedding_dim + (0 if pair_encoder is None else pair_encoder.out_dim)

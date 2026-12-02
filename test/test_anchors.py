@@ -13,7 +13,7 @@ from activitygraphs.datasets.batch import UserRows
 from activitygraphs.models.baselines import AnchorGravityBaseline
 from activitygraphs.models.features import DETOUR_SCALE_M, AnchorPairs
 from activitygraphs.schema import TensorSchema
-from activitygraphs.surveys.demographics import ANCHOR_KINDS
+from activitygraphs.surveys.demographics import OWN_ANCHOR_KINDS
 from activitygraphs.tensors.build import _build_anchor_nodes
 
 NUM_NODES = 4
@@ -24,7 +24,7 @@ NO_TRAVEL_TIMES = TensorSchema("travel_times", ())
 
 
 def line_batch(anchor_nodes: list[list[int]]) -> UserBatch:
-    """Return a batch of users living in zone 0 of the line, with the given work and study anchor nodes."""
+    """Return a batch of users living in zone 0 of the line, with the given anchor node of each kind of ``ANCHOR_KINDS``."""
     num_users = len(anchor_nodes)
     rows = UserRows(
         user_idx=torch.arange(num_users),
@@ -34,27 +34,28 @@ def line_batch(anchor_nodes: list[list[int]]) -> UserBatch:
         attributes_cat=torch.zeros(num_users, 0, dtype=torch.long),
         anchor_nodes=torch.tensor(anchor_nodes),
         anchor_status=torch.zeros(num_users, 0, dtype=torch.long),
+        household=torch.zeros(num_users, 0),
     )
 
     return UserBatch.join(rows, edgeless_locations(NUM_NODES, LINE_M))
 
 
 def anchor_columns(batch: UserBatch) -> torch.Tensor:
-    """Return the ``AnchorPairs`` columns of ``batch``, ``[num_users, num_nodes, num_kinds, 3]``."""
-    columns = AnchorPairs(len(ANCHOR_KINDS), NO_TRAVEL_TIMES)(edgeless_locations(NUM_NODES, LINE_M), batch)
-    return columns.reshape(batch.num_users, NUM_NODES, len(ANCHOR_KINDS), 3)
+    """Return the ``AnchorPairs`` columns of ``batch`` for the own anchors, ``[num_users, num_nodes, num_kinds, 3]``."""
+    columns = AnchorPairs(OWN_ANCHOR_KINDS, NO_TRAVEL_TIMES)(edgeless_locations(NUM_NODES, LINE_M), batch)
+    return columns.reshape(batch.num_users, NUM_NODES, len(OWN_ANCHOR_KINDS), 3)
 
 
 class TestJoin:
     def test_a_user_without_an_anchor_gets_zero_distances(self):
-        batch = line_batch([[-1, -1]])
+        batch = line_batch([[-1, -1, -1, -1]])
 
         assert not batch.has_anchor.any()
         assert (batch.anchor_distance_m == 0).all()
         assert (batch.anchor_distance == 0).all()
 
     def test_the_distances_from_an_anchor_are_its_row_of_the_distance_matrix(self):
-        batch = line_batch([[2, -1]])
+        batch = line_batch([[2, -1, -1, -1]])
 
         torch.testing.assert_close(batch.anchor_distance_m[0, 0], LINE_M[2])
         assert (batch.anchor_distance_m[0, 1] == 0).all()
@@ -62,26 +63,26 @@ class TestJoin:
 
 class TestAnchorPairs:
     def test_every_column_is_zero_for_a_user_without_anchors(self):
-        assert (anchor_columns(line_batch([[-1, -1]])) == 0).all()
+        assert (anchor_columns(line_batch([[-1, -1, -1, -1]])) == 0).all()
 
     def test_the_anchor_node_is_flagged_once(self):
-        columns = anchor_columns(line_batch([[2, -1]]))
+        columns = anchor_columns(line_batch([[2, -1, -1, -1]]))
 
         assert columns[0, :, 0, 0].tolist() == [0.0, 0.0, 1.0, 0.0]
 
     def test_the_zones_on_the_way_to_the_anchor_have_no_detour(self):
-        columns = anchor_columns(line_batch([[3, -1]]))
+        columns = anchor_columns(line_batch([[3, -1, -1, -1]]))
 
         assert (columns[0, :, 0, 2] == 0).all()
 
     def test_the_detour_is_the_extra_distance_of_stopping_at_the_node(self):
-        columns = anchor_columns(line_batch([[1, -1]]))
+        columns = anchor_columns(line_batch([[1, -1, -1, -1]]))
 
         expected_m = torch.tensor([0.0, 0.0, 2000.0, 4000.0])
         torch.testing.assert_close(columns[0, :, 0, 2], expected_m / DETOUR_SCALE_M)
 
     def test_each_kind_fills_its_own_columns(self):
-        columns = anchor_columns(line_batch([[-1, 2]]))
+        columns = anchor_columns(line_batch([[-1, 2, -1, -1]]))
 
         assert (columns[0, :, 0] == 0).all()
         assert columns[0, :, 1, 0].tolist() == [0.0, 0.0, 1.0, 0.0]
@@ -96,23 +97,45 @@ class TestAnchorNodes:
             anchor_locations=pl.DataFrame(anchors, schema=["user_id", "kind", "loc_id"], orient="row"),
         )
 
+    @staticmethod
+    def anchor_nodes(survey: SimpleNamespace) -> torch.Tensor:
+        """Return the anchor nodes of ``survey``, every user living in zone ``a`` of three zones on a line."""
+        home_node = torch.zeros(len(survey.user_ids), dtype=torch.long)
+        return _build_anchor_nodes(survey, home_node, LINE_M[:3, :3])  # type: ignore[arg-type]
+
     def test_each_kind_has_its_column_and_a_missing_anchor_is_minus_one(self):
         survey = self.survey([("u0", "work", "b"), ("u2", "study", "c"), ("u2", "work", "a")])
 
-        anchor_nodes = _build_anchor_nodes(survey)  # type: ignore[arg-type]
-
-        assert anchor_nodes.tolist() == [[1, -1], [-1, -1], [0, 2]]
+        assert self.anchor_nodes(survey).tolist() == [[1, -1, -1, -1], [-1, -1, -1, -1], [0, 2, -1, -1]]
 
     def test_an_anchor_outside_the_zones_is_left_out(self):
         survey = self.survey([("u0", "work", "z")])
 
-        assert _build_anchor_nodes(survey).tolist() == [[-1, -1]] * 3  # type: ignore[arg-type]
+        assert self.anchor_nodes(survey).tolist() == [[-1, -1, -1, -1]] * 3
 
     def test_two_anchors_of_one_kind_raise(self):
         survey = self.survey([("u0", "work", "a"), ("u0", "work", "b")])
 
         with pytest.raises(ValueError, match="more than one anchor"):
-            _build_anchor_nodes(survey)  # type: ignore[arg-type]
+            self.anchor_nodes(survey)
+
+    def test_the_household_anchor_nearest_to_home_is_kept(self):
+        survey = self.survey([
+            ("u0", "household_work", "c"),
+            ("u0", "household_work", "b"),
+            ("u1", "household_study", "c"),
+            ("u1", "household_work", "z"),
+        ])
+
+        assert self.anchor_nodes(survey).tolist() == [[-1, -1, 1, -1], [-1, -1, -1, 2], [-1, -1, -1, -1]]
+
+    def test_household_anchors_at_the_same_distance_keep_the_lowest_node(self):
+        survey = self.survey([("u0", "household_work", "c"), ("u0", "household_work", "a")])
+        home_node = torch.ones(3, dtype=torch.long)
+
+        anchor_nodes = _build_anchor_nodes(survey, home_node, LINE_M[:3, :3])  # type: ignore[arg-type]
+
+        assert anchor_nodes[0].tolist() == [-1, -1, 0, -1]
 
 
 class TestAnchorGravity:
@@ -126,8 +149,9 @@ class TestAnchorGravity:
         visited[torch.arange(num_users), work_node] = 1.0
 
         users = make_users(visited, home_node)
-        no_study = torch.full((num_users,), -1)
-        users = dataclasses.replace(users, anchor_nodes=torch.stack([work_node, no_study], dim=1))
+        no_anchor = torch.full((num_users,), -1)
+        anchor_nodes = torch.stack([work_node, no_anchor, no_anchor, no_anchor], dim=1)
+        users = dataclasses.replace(users, anchor_nodes=anchor_nodes)
         locations = edgeless_locations(num_nodes, distance_m)
 
         gravity = AnchorGravityBaseline(max_users=num_users).fit(users, users, locations)

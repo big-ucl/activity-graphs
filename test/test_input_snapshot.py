@@ -7,6 +7,7 @@ dataset, scaling or feature-assembly path can be checked to leave them unchanged
 
 import dataclasses
 import datetime as dt
+import hashlib
 import itertools
 import json
 from pathlib import Path
@@ -33,6 +34,7 @@ from activitygraphs.graph.travel_times import TRAVEL_TIME_SCHEMA
 from activitygraphs.models.features import InputFeatures, build_edge_encoder, build_feature_encoder
 from activitygraphs.models.schema_encoder import _default_emb_dim
 from activitygraphs.schema import ColumnKind, ColumnSpec, DatasetSchema, EdgeKind, TensorSchema
+from activitygraphs.surveys.base import household_anchor_lists
 from activitygraphs.surveys.cmap import CMAPSurvey
 from activitygraphs.surveys.demographics import (
     AGE_BANDS,
@@ -41,6 +43,7 @@ from activitygraphs.surveys.demographics import (
     INCOME_QUARTILES,
     STUDENT_STATUSES,
     VEHICLE_BANDS,
+    household_counts,
 )
 from activitygraphs.tensors import (
     EdgeTensors,
@@ -74,8 +77,12 @@ FLAGS = (
     "use_tt",
     "use_home_features",
     "use_anchors",
+    "use_household",
 )
 SURVEYS = ("cmap", "no_demographics")
+NON_FLAG_KEYS = ("edge_attr", "network_edge_index", "network_edge_attr", "y")
+FULL_KEYS = (*NON_FLAG_KEYS, "none", "+".join(FLAGS))
+"""The inputs whose full tensors the snapshot keeps: the non-flag inputs, and every flag off and every flag on."""
 HOME_PE = HomePEConfig(bins=8, max_hops=40)
 
 
@@ -195,6 +202,8 @@ def build_users(loc_ids: list[str]) -> pl.DataFrame:
         "work_status": np.where(has_work, "fixed", "not_employed"),
         "study_status": np.where(has_study, "fixed", "not_student"),
     })
+    users = users.join(household_counts(users), on="hh_id", how="left", maintain_order="left")
+    users = users.join(household_anchor_lists(users), on="user_id", how="left", maintain_order="left")
 
     return users.cast(USER_SCHEMA)
 
@@ -306,8 +315,28 @@ def build_model_inputs(survey_name: str, root: Path) -> dict[str, torch.Tensor]:
     return inputs
 
 
+def tensor_digest(tensor: torch.Tensor) -> str:
+    """Return a SHA-256 digest of the dtype, shape and values of ``tensor``."""
+    values = tensor.detach().cpu().contiguous()
+    digest = hashlib.sha256(f"{values.dtype}:{tuple(values.shape)}".encode())
+    digest.update(values.view(torch.uint8).numpy().tobytes())
+
+    return digest.hexdigest()
+
+
+def snapshot_of(inputs: dict[str, torch.Tensor]) -> dict[str, dict]:
+    """Return the snapshot of one survey's ``inputs``: the full tensors of ``FULL_KEYS``, and a digest of every input.
+
+    The digests compare every flag combination exactly. The full tensors give a readable diff for the most used ones.
+    """
+    return {
+        "tensors": {key: inputs[key] for key in FULL_KEYS},
+        "digests": {key: tensor_digest(tensor) for key, tensor in inputs.items()},
+    }
+
+
 @pytest.fixture(scope="module")
-def snapshot() -> dict[str, dict[str, torch.Tensor]]:
+def snapshot() -> dict[str, dict[str, dict]]:
     if not SNAPSHOT_PATH.exists():
         pytest.fail(f"No snapshot at {SNAPSHOT_PATH}; generate it with `uv run python {Path(__file__).name}`.")
 
@@ -319,9 +348,12 @@ def test_model_inputs_match_the_snapshot(survey_name, snapshot, tmp_path):
     expected = snapshot[survey_name]
     actual = build_model_inputs(survey_name, tmp_path)
 
-    assert actual.keys() == expected.keys()
-    for key, tensor in expected.items():
+    assert actual.keys() == expected["digests"].keys()
+    for key, tensor in expected["tensors"].items():
         torch.testing.assert_close(actual[key], tensor, msg=lambda m, key=key: f"{key}: {m}")
+
+    changed = [key for key, digest in expected["digests"].items() if tensor_digest(actual[key]) != digest]
+    assert not changed, f"The inputs of these flag combinations changed: {changed}"
 
 
 def test_the_graph_tables_read_back_as_saved(tmp_path):
@@ -397,6 +429,7 @@ def test_each_graph_copy_carries_the_location_and_user_node_features_apart(tmp_p
         use_tt=False,
         use_home_features=False,
         use_anchors=False,
+        use_household=False,
     )
     encoder = build_feature_encoder(features, locations, schema, HOME_PE)
     contiguity_edges = locations.edges[EdgeKind.CONTIGUITY]
@@ -615,8 +648,7 @@ def test_prepare_splits_rebuilds_a_cache_missing_a_tensor_file(tmp_path, compose
 
 def test_snapshot_covers_every_flag_combination(snapshot):
     for inputs in snapshot.values():
-        non_flag_keys = ("edge_attr", "network_edge_index", "network_edge_attr", "y")
-        assert sum(key not in non_flag_keys for key in inputs) == 2 ** len(FLAGS)
+        assert sum(key not in NON_FLAG_KEYS for key in inputs["digests"]) == 2 ** len(FLAGS)
 
 
 if __name__ == "__main__":
@@ -624,6 +656,6 @@ if __name__ == "__main__":
 
     SNAPSHOT_PATH.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        snapshots = {name: build_model_inputs(name, Path(tmp) / name) for name in SURVEYS}
+        snapshots = {name: snapshot_of(build_model_inputs(name, Path(tmp) / name)) for name in SURVEYS}
     torch.save(snapshots, SNAPSHOT_PATH)
     print(f"Wrote {SNAPSHOT_PATH}")

@@ -43,6 +43,7 @@ def make_schema(n_demo: int, demo_kind: ColumnKind) -> DatasetSchema:
         user_nodes=USER_NODE_SCHEMA,
         user_attributes=make_group("user_attributes", n_demo, demo_kind),
         anchor_status=TensorSchema("anchor_status", ()),
+        household=TensorSchema("household", ()),
         distances=make_group("distances", 1),
         travel_times=make_group("travel_times", 0),
         targets=make_group("targets", 1),
@@ -84,6 +85,7 @@ def make_dataset(
         group_ids=group_ids,
         anchor_nodes=torch.full((n_users, len(ANCHOR_KINDS)), -1, dtype=torch.long),
         anchor_status=torch.zeros((n_users, 0), dtype=torch.long),
+        household=torch.zeros(n_users, 0),
         user_ids=user_ids,
     )
 

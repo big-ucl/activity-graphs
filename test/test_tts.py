@@ -49,7 +49,15 @@ GTHA_ZONE_REGIONS = [1, 1, 2, 6]
 OUTSIDE_GTHA_ZONE = 6001
 OUTSIDE_GTHA_REGION = 11
 SPECIAL_ZONE_CODES = [0, 8888, 9998, 9999]
-IDENTIFIER_COLUMNS = {"user_id", "hh_id", "home_loc_id", "work_loc_id", "study_loc_id"}
+IDENTIFIER_COLUMNS = {
+    "user_id",
+    "hh_id",
+    "home_loc_id",
+    "work_loc_id",
+    "study_loc_id",
+    "household_work_loc_ids",
+    "household_study_loc_ids",
+}
 
 
 def _square(index: int) -> Polygon:
@@ -297,6 +305,29 @@ class TestBuildUsers:
         assert users["hh_num_adults"].to_list() == [2]
         assert users["hh_num_children"].to_list() == [2]
 
+    def test_reads_the_household_composition_and_the_anchors_of_the_other_members(
+        self, boundaries_zones, locations_gdf
+    ):
+        persons = make_persons([
+            {"hp_num": 1, "gta06_emp": GTHA_ZONES[2]},
+            {"hp_num": 2, "emp_stat": "J", "gta06_emp": GTHA_ZONES[3]},
+            {"hp_num": 3, "emp_stat": "O", "gta06_emp": 0, "stu_stat": "S", "gta06_sch": GTHA_ZONES[1]},
+            {"hp_num": 4, "gta06_emp": GTHA_ZONES[3], "stu_stat": "P", "gta06_sch": 8888},
+            {"hhld_num": 2, "hp_num": 5},
+        ])
+        households = make_households([{"hhld_num": 1}, {"hhld_num": 2}])
+        trips = make_trips([{"hp_num": person, "hpt_num": person} for person in [1, 2, 3, 5]], 2016)
+
+        users = self._build(boundaries_zones, locations_gdf, persons, households, trips)
+
+        work_zones = [str(GTHA_ZONES[2]), str(GTHA_ZONES[3])]
+        school_zone = str(GTHA_ZONES[1])
+        assert users["user_id"].to_list() == ["1", "2", "3", "5"]
+        assert users["hh_num_workers"].to_list() == [3, 3, 3, 1]
+        assert users["hh_num_students"].to_list() == [2, 2, 2, 0]
+        assert users["household_work_loc_ids"].to_list() == [[work_zones[1]], work_zones, work_zones, []]
+        assert users["household_study_loc_ids"].to_list() == [[school_zone], [school_zone], [], []]
+
     def test_unknown_vehicle_count_and_declined_income_become_missing(self, boundaries_zones, locations_gdf):
         persons = make_persons([{"hhld_num": 1, "hp_num": 1}, {"hhld_num": 2, "hp_num": 2}])
         households = make_households([{"hhld_num": 1, "n_vehicle": 99, "income": 7}, {"hhld_num": 2}])
@@ -374,7 +405,10 @@ class TestTTSSurveyViews:
 
     def test_every_users_df_column_is_a_feature_or_an_identifier(self, tts_survey):
         columns = (
-            set(tts_survey.demographics_schema.names) | set(tts_survey.anchor_status_schema.names) | IDENTIFIER_COLUMNS
+            set(tts_survey.demographics_schema.names)
+            | set(tts_survey.anchor_status_schema.names)
+            | set(tts_survey.household_schema.names)
+            | IDENTIFIER_COLUMNS
         )
         assert columns == set(tts_survey.users_df.columns)
 

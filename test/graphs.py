@@ -105,6 +105,7 @@ def make_users(
         group_ids=torch.arange(num_users),
         anchor_nodes=torch.full((num_users, len(ANCHOR_KINDS)), -1, dtype=torch.long),
         anchor_status=torch.zeros(num_users, 0, dtype=torch.long),
+        household=torch.zeros(num_users, 0),
         user_ids=pl.DataFrame({"user_id": [f"u{user}" for user in range(num_users)]}),
     )
 

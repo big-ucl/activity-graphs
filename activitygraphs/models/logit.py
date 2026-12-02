@@ -94,37 +94,51 @@ class DestinationLogit(Scorer):
 
     The utility of node ``n`` for user ``u`` is
     ``a + alpha . z_u + (beta + Gamma^T z_u) . f_un + phi * log_size_n``. ``f_un`` holds the terms of the node and of
-    the pair, ``z_u`` the user attributes, and ``log_size_n`` the composite size of the node. Every coefficient starts
+    the pair, ``z_u`` the user attributes then the household composition, and ``log_size_n`` the composite size of the
+    node. Every coefficient starts
     at zero but ``phi``, which starts at 1. The constant ``a`` and the main effects ``alpha`` of the attributes take
     the same value at every node of a user, so they matter to the BCE alone.
 
     Args:
         terms: Encodes the terms ``f_un`` of every (user, node) pair.
-        attributes: Encodes the user attributes ``z_u``. None leaves out the main effects and the interactions.
+        attributes: Encodes the user attributes of ``z_u``. None leaves them out of ``z_u``.
+        household: The schema of the household composition of ``z_u``, read as fed to the model. None leaves it out of
+            ``z_u``.
         size: The composite size of each node.
 
     Attributes:
         intercept: ``a``.
         term_coefs: ``beta``, ``[num_terms]``.
         size_scale: ``phi``.
-        attribute_coefs: ``alpha``, ``[num_attributes]``. None without ``attributes``.
-        interaction_coefs: ``Gamma``, ``[num_attributes, num_terms]``. None without ``attributes``.
+        attribute_coefs: ``alpha``, ``[num_attributes]``. None when ``z_u`` is empty.
+        interaction_coefs: ``Gamma``, ``[num_attributes, num_terms]``. None when ``z_u`` is empty.
     """
 
-    def __init__(self, terms: FeatureEncoder, attributes: AttributeDummies | None, size: CompositeSize):
+    def __init__(
+        self,
+        terms: FeatureEncoder,
+        attributes: AttributeDummies | None,
+        household: TensorSchema | None,
+        size: CompositeSize,
+    ):
         super().__init__()
         self.terms = terms
         self.attributes = attributes
+        self.use_household = household is not None
         self.size = size
+
+        attributes_dim = 0 if attributes is None else attributes.out_dim
+        household_dim = 0 if household is None else household.width
+        user_dim = attributes_dim + household_dim
 
         self.intercept = torch.nn.Parameter(torch.zeros(()))
         self.term_coefs = torch.nn.Parameter(torch.zeros(terms.out_dim))
         self.size_scale = torch.nn.Parameter(torch.ones(()))
         self.attribute_coefs: torch.nn.Parameter | None = None
         self.interaction_coefs: torch.nn.Parameter | None = None
-        if attributes is not None:
-            self.attribute_coefs = torch.nn.Parameter(torch.zeros(attributes.out_dim))
-            self.interaction_coefs = torch.nn.Parameter(torch.zeros(attributes.out_dim, terms.out_dim))
+        if attributes is not None or household is not None:
+            self.attribute_coefs = torch.nn.Parameter(torch.zeros(user_dim))
+            self.interaction_coefs = torch.nn.Parameter(torch.zeros(user_dim, terms.out_dim))
 
     def forward(self, locations: Locations, batch: UserBatch) -> Tensor:
         """Return the utility of every node for every user of ``batch``, ``[num_users, num_nodes]``."""
@@ -132,8 +146,8 @@ class DestinationLogit(Scorer):
         term_coefs = self.term_coefs.expand(batch.num_users, -1)
         user_constant = self.intercept.expand(batch.num_users)
 
-        if self.attributes is not None and self.attribute_coefs is not None and self.interaction_coefs is not None:
-            user_attributes = self.attributes(batch.attributes, batch.attributes_cat)
+        if self.attribute_coefs is not None and self.interaction_coefs is not None:
+            user_attributes = self._user_attributes(batch)
             term_coefs = term_coefs + user_attributes @ self.interaction_coefs
             user_constant = user_constant + user_attributes @ self.attribute_coefs
 
@@ -141,3 +155,13 @@ class DestinationLogit(Scorer):
         size_utility = self.size_scale * self.size(locations.opportunities)
 
         return term_utility + size_utility + user_constant.unsqueeze(-1)
+
+    def _user_attributes(self, batch: UserBatch) -> Tensor:
+        """Return ``z_u`` of each user, ``[num_users, num_attributes]``."""
+        user_columns = []
+        if self.attributes is not None:
+            user_columns.append(self.attributes(batch.attributes, batch.attributes_cat))
+        if self.use_household:
+            user_columns.append(batch.household)
+
+        return torch.cat(user_columns, dim=-1)

@@ -166,6 +166,7 @@ class DatasetSchema:
         user_nodes: Per-user node features.
         user_attributes: Per-user attributes.
         anchor_status: Per-user status of each kind of anchor.
+        household: Per-user composition of the household.
         distances: Per-user distance from home of every node.
         travel_times: Travel time and reachability by each mode between every pair of nodes.
         targets: Per-user visit labels.
@@ -181,6 +182,7 @@ class DatasetSchema:
     user_nodes: TensorSchema
     user_attributes: TensorSchema
     anchor_status: TensorSchema
+    household: TensorSchema
     distances: TensorSchema
     travel_times: TensorSchema
     targets: TensorSchema

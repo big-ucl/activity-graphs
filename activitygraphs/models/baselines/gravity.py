@@ -19,7 +19,7 @@ from activitygraphs.models.baselines.common import fit_smoothing_strength, non_h
 from activitygraphs.models.baselines.popularity import home_excluded_visit_rate, home_visit_counts
 from activitygraphs.models.scorers import FittedScorer
 from activitygraphs.schema import ColumnKind, TensorSchema
-from activitygraphs.surveys.demographics import ANCHOR_KINDS
+from activitygraphs.surveys.demographics import OWN_ANCHOR_KINDS, anchor_kind_idx
 from activitygraphs.tensors.bundles import OPPORTUNITY_COLUMNS
 
 # A user's own home is at distance 0; clamping keeps its log-distance finite.
@@ -144,7 +144,7 @@ class GravityBaseline(FittedScorer):
 
 
 class AnchorGravityBaseline(FittedScorer):
-    """``GravityBaseline`` with, for each kind of anchor, the node being the anchor and the detour through the node.
+    """``GravityBaseline`` with the anchor indicator and the detour through the node, for each kind of ``OWN_ANCHOR_KINDS``.
 
     ``logit P(y = 1 | u, n) = alpha + logit(p_n) - beta_log * log(d / d0) - beta_lin * d / d0
     + sum_k (gamma_k * a_kn - delta_log_k * log(1 + t_kn / d0) - delta_lin_k * t_kn / d0)``. ``d`` is the distance from
@@ -168,6 +168,7 @@ class AnchorGravityBaseline(FittedScorer):
         self.max_users = max_users
         self.max_iter = max_iter
         self.seed = seed
+        self.kind_idx = anchor_kind_idx(OWN_ANCHOR_KINDS)
 
     def fit(self, train: Users, val: Users, locations: Locations) -> Self:
         """Fit the coefficients on a random sample of the ``train`` users with full-batch LBFGS."""
@@ -179,15 +180,14 @@ class AnchorGravityBaseline(FittedScorer):
         sample = train.subset(sample_idx)
 
         home_distance_m = locations.distance_m[sample.home_node].float()
-        has_anchor = sample.anchor_nodes >= 0
-        anchor_distance_m = locations.distance_m[sample.anchor_nodes.clamp(min=0)] * has_anchor.unsqueeze(-1)
+        anchor_nodes = sample.anchor_nodes[:, self.kind_idx]
+        has_anchor = anchor_nodes >= 0
+        anchor_distance_m = locations.distance_m[anchor_nodes.clamp(min=0)] * has_anchor.unsqueeze(-1)
         is_home = F.one_hot(sample.home_node, locations.num_nodes).bool()
         is_visit = (sample.visited > 0.5) & ~is_home
 
         self.d0 = float(_clamp_distances(home_distance_m[is_visit]).median())
-        features = _anchor_gravity_features(
-            home_distance_m, anchor_distance_m, sample.anchor_nodes, has_anchor, self.d0
-        )
+        features = _anchor_gravity_features(home_distance_m, anchor_distance_m, anchor_nodes, has_anchor, self.d0)
         offset = self.popularity_logit[None, :].expand_as(home_distance_m)
         self.coefficients = _fit_pair_logit(features, offset, sample.visited.float(), ~is_home, self.max_iter)
 
@@ -196,7 +196,7 @@ class AnchorGravityBaseline(FittedScorer):
     def fitted_params(self) -> dict[str, float]:
         """Return the fitted coefficients, named after ``_anchor_gravity_features``, and ``d0_m``."""
         names = ["alpha", "beta_log", "beta_lin"]
-        for kind in ANCHOR_KINDS:
+        for kind in OWN_ANCHOR_KINDS:
             names += [f"gamma_{kind}", f"delta_log_{kind}", f"delta_lin_{kind}"]
 
         params = dict(zip(names, self.coefficients.tolist(), strict=True))
@@ -204,9 +204,11 @@ class AnchorGravityBaseline(FittedScorer):
 
     def forward(self, locations: Locations, batch: UserBatch) -> torch.Tensor:
         """Return the logit of every node for every user, ``[num_users, num_nodes]``."""
-        features = _anchor_gravity_features(
-            batch.home_distance_m.float(), batch.anchor_distance_m, batch.anchor_nodes, batch.has_anchor, self.d0
-        )
+        home_distance_m = batch.home_distance_m.float()
+        anchor_distance_m = batch.anchor_distance_m[:, self.kind_idx]
+        anchor_nodes = batch.anchor_nodes[:, self.kind_idx]
+        has_anchor = batch.has_anchor[:, self.kind_idx]
+        features = _anchor_gravity_features(home_distance_m, anchor_distance_m, anchor_nodes, has_anchor, self.d0)
         popularity = self.popularity_logit.to(features.device)
 
         return popularity + features @ self.coefficients.to(features.device)

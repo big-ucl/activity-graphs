@@ -1,15 +1,16 @@
 # @package _global_
 # The MLP, the two-tower model with no edges and the destination choice logit, each with and without the anchors of
-# each user, beside the baselines. Every model trains with the multinomial loss.
+# each user, beside the baselines. Every model trains with the multinomial loss. The household inputs are off, so the
+# arms differ by the user's own anchors alone.
 experiment:
   name: anchors
   variants:
-    - { model: mlp, features: { use_anchors: false } }
-    - { model: mlp }
-    - { model: two_tower, features: { use_anchors: false, use_contiguity_edges: false, use_rail_edges: false } }
-    - { model: two_tower, features: { use_contiguity_edges: false, use_rail_edges: false } }
-    - { model: logit, features: { use_anchors: false } }
-    - { model: logit }
+    - { model: mlp, features: { use_anchors: false, use_household: false } }
+    - { model: mlp, features: { use_household: false } }
+    - { model: two_tower, features: { use_anchors: false, use_household: false, use_contiguity_edges: false, use_rail_edges: false } }
+    - { model: two_tower, features: { use_household: false, use_contiguity_edges: false, use_rail_edges: false } }
+    - { model: logit, features: { use_anchors: false, use_household: false } }
+    - { model: logit, features: { use_household: false } }
 
 train:
   loss:

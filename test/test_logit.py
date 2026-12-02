@@ -49,7 +49,7 @@ def make_batch(attributes: torch.Tensor, attributes_cat: torch.Tensor) -> UserBa
 def make_logit(with_attributes: bool) -> DestinationLogit:
     terms = FeatureEncoder([LocationFeatures(continuous_schema("locations", 2))])
     attributes = AttributeDummies(attribute_schema()) if with_attributes else None
-    return DestinationLogit(terms, attributes, CompositeSize(2))
+    return DestinationLogit(terms, attributes, None, CompositeSize(2))
 
 
 class TestAttributeDummies:

@@ -83,6 +83,10 @@ USER_SCHEMA = pl.Schema({
     "study_loc_id": pl.String,
     "work_status": pl.String,
     "study_status": pl.String,
+    "hh_num_workers": pl.UInt32,
+    "hh_num_students": pl.UInt32,
+    "household_work_loc_ids": pl.List(pl.String),
+    "household_study_loc_ids": pl.List(pl.String),
 })
 
 ANCHOR_LOCATIONS_SCHEMA = pl.Schema({

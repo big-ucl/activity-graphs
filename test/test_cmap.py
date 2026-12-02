@@ -35,7 +35,15 @@ OUT_OF_REGION_TRACT = "17099000100"  # LaSalle county, outside the CMAP 7-county
 LAKE_TRACT = EXCLUDED_CENSUS_TRACTS[0]
 
 SENTINELS = [-1, 995, 996, 998, 999]
-IDENTIFIER_COLUMNS = {"user_id", "hh_id", "home_loc_id", "work_loc_id", "study_loc_id"}
+IDENTIFIER_COLUMNS = {
+    "user_id",
+    "hh_id",
+    "home_loc_id",
+    "work_loc_id",
+    "study_loc_id",
+    "household_work_loc_ids",
+    "household_study_loc_ids",
+}
 
 
 def _square(index: int) -> Polygon:
@@ -244,6 +252,31 @@ class TestBuildUsers:
         assert users["study_status"].to_list() == ["not_student"] * 7 + ["fixed"]
         assert users["study_loc_id"].to_list() == [None] * 7 + [IN_REGION_TRACTS[2]]
 
+    def test_reads_the_household_composition_and_the_anchors_of_the_other_members(self, boundaries_ct, locations_gdf):
+        persons = make_persons([
+            {"person_id": 1},
+            {"person_id": 2, "employment": 3, "job_type": 7, "work_tract_2020": IN_REGION_TRACTS[2]},
+            {"person_id": 3, "age": 2, "employment": 995, "student": 995},
+            {"person_id": 4, "employment": 2, "job_type": 3, "student": 1, "school_tract_2020": IN_REGION_TRACTS[2]},
+            {"person_id": 5, "hh_id": 2},
+        ])
+        households = make_households([{"hh_id": 1}, {"hh_id": 2}])
+        journeys = make_journeys([{"person_id": person, "linked_trip_id": person} for person in [1, 2, 3, 5]])
+
+        users = self._build(boundaries_ct, locations_gdf, persons, households, journeys)
+
+        schools = [IN_REGION_TRACTS[0], IN_REGION_TRACTS[2]]
+        assert users["user_id"].to_list() == ["1", "2", "3", "5"]
+        assert users["hh_num_workers"].to_list() == [3, 3, 3, 1]
+        assert users["hh_num_students"].to_list() == [2, 2, 2, 0]
+        assert users["household_work_loc_ids"].to_list() == [
+            [IN_REGION_TRACTS[2]],
+            [IN_REGION_TRACTS[1]],
+            [IN_REGION_TRACTS[1], IN_REGION_TRACTS[2]],
+            [],
+        ]
+        assert users["household_study_loc_ids"].to_list() == [schools, schools, [IN_REGION_TRACTS[2]], []]
+
     def test_no_sentinel_survives_any_numeric_column(self, boundaries_ct, locations_gdf):
         # Every numeric column here is tensorised wholesale and StandardScaler-ed, so a stray 995
         # would wreck the scaling for the whole feature.
@@ -417,6 +450,7 @@ class TestCMAPSurveyViews:
         columns = (
             set(cmap_survey.demographics_schema.names)
             | set(cmap_survey.anchor_status_schema.names)
+            | set(cmap_survey.household_schema.names)
             | IDENTIFIER_COLUMNS
         )
         assert columns == set(cmap_survey.users_df.columns)

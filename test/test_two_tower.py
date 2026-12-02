@@ -66,6 +66,7 @@ def make_schema() -> DatasetSchema:
         user_nodes=USER_NODE_SCHEMA,
         user_attributes=continuous_schema("user_attributes", NUM_ATTRIBUTES),
         anchor_status=TensorSchema("anchor_status", ()),
+        household=TensorSchema("household", ()),
         distances=continuous_schema("distances", 1),
         travel_times=continuous_schema("travel_times", NUM_TRAVEL_TIME_FEATURES),
         targets=continuous_schema("targets", 1),
@@ -155,9 +156,11 @@ class TestTwoTowerScorer:
             use_access=False,
             use_tt=False,
             use_anchors=False,
+            use_household=False,
         )
         bare = scorer_of(config, bare_features, locations)
-        full = scorer_of(config, InputFeatures(use_dist=True, use_home_pe=True, use_anchors=False), locations)
+        full_features = InputFeatures(use_dist=True, use_home_pe=True, use_anchors=False, use_household=False)
+        full = scorer_of(config, full_features, locations)
         bare_node_width = bare.node_tower.node_encoder.out_dim
         full_node_width = full.node_tower.node_encoder.out_dim
 
@@ -308,7 +311,9 @@ class TestPairLocationFeatures:
 
     def test_project_the_location_features_through_a_layer_of_their_own(self, config):
         locations, users = make_survey()
-        features = InputFeatures(use_home_pe=False, use_dist=False, use_tt=False, use_anchors=False)
+        features = InputFeatures(
+            use_home_pe=False, use_dist=False, use_tt=False, use_anchors=False, use_household=False
+        )
         scorer = scorer_of(OmegaConf.merge(config, {"pair_location_features": True}), features, locations)
         batch = join_users(locations, users)
 

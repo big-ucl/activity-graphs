@@ -20,7 +20,7 @@ from activitygraphs.base import (
 )
 from activitygraphs.config import DataConfig
 from activitygraphs.schema import TensorSchema
-from activitygraphs.surveys.demographics import ANCHOR_KINDS
+from activitygraphs.surveys.demographics import HOUSEHOLD_ANCHOR_KINDS, OWN_ANCHOR_KINDS
 from activitygraphs.utils import check_schema
 
 NA_LON, NA_LAT = 6.1709475192397605, 46.24348817355701
@@ -127,6 +127,11 @@ class SurveyData(ABC):
     def anchor_status_schema(self) -> TensorSchema:
         """Schema of the anchor status columns in ``users_df``, in tensor column order; empty by default."""
         return TensorSchema("anchor_status", ())
+
+    @property
+    def household_schema(self) -> TensorSchema:
+        """Schema of the household composition columns in ``users_df``, in tensor column order; empty by default."""
+        return TensorSchema("household", ())
 
     @cached_property
     def anchor_locations(self) -> pl.DataFrame:
@@ -286,12 +291,47 @@ def build_special_locations() -> gpd.GeoDataFrame:
 def user_anchor_locations(users_df: pl.DataFrame) -> pl.DataFrame:
     """Return each user's anchor locations, following ``ANCHOR_LOCATIONS_SCHEMA``, from the anchor columns of ``users_df``.
 
-    A user's anchor of a kind is the ``{kind}_loc_id`` column of ``users_df``. A null location means no anchor of that
-    kind.
+    A user's anchor of a kind of ``OWN_ANCHOR_KINDS`` is the ``{kind}_loc_id`` column of ``users_df``. A null location
+    means no anchor of that kind. The anchors of a kind of ``HOUSEHOLD_ANCHOR_KINDS`` are the locations listed in the
+    ``{kind}_loc_ids`` column, one row per location.
     """
     anchors = []
-    for kind in ANCHOR_KINDS:
+    for kind in OWN_ANCHOR_KINDS:
         kind_anchors = users_df.select("user_id", kind=pl.lit(kind), loc_id=pl.col(f"{kind}_loc_id"))
         anchors.append(kind_anchors.drop_nulls("loc_id"))
+    for kind in HOUSEHOLD_ANCHOR_KINDS:
+        kind_anchors = users_df.select("user_id", kind=pl.lit(kind), loc_id=pl.col(f"{kind}_loc_ids"))
+        anchors.append(kind_anchors.explode("loc_id").drop_nulls("loc_id"))
 
     return check_schema(pl.concat(anchors), ANCHOR_LOCATIONS_SCHEMA)
+
+
+def household_anchor_lists(persons_df: pl.DataFrame) -> pl.DataFrame:
+    """Return, for each person, the anchor locations of the other members of the person's household.
+
+    The anchors come from the rows of the other members in ``persons_df``, so a member with no trip still counts. A
+    person alone in the household gets empty lists.
+
+    Args:
+        persons_df: One row per person, with the ``user_id`` and ``hh_id`` of the person and a ``{kind}_loc_id`` column
+            for each kind of ``OWN_ANCHOR_KINDS``, null where the person has no anchor of that kind.
+
+    Returns:
+        One row per person of ``persons_df``, with the ``user_id`` and, for each kind of ``HOUSEHOLD_ANCHOR_KINDS``, a
+        ``{kind}_loc_ids`` column: the sorted distinct anchor locations of that kind of the other members.
+    """
+    anchor_cols = [f"{kind}_loc_id" for kind in OWN_ANCHOR_KINDS]
+    members = persons_df.select(pl.col("user_id").alias("member_id"), "hh_id", *anchor_cols)
+    member_pairs = persons_df.select("user_id", "hh_id").join(members, on="hh_id")
+    other_members = member_pairs.filter(pl.col("user_id") != pl.col("member_id"))
+
+    list_cols = {}
+    for own_kind, household_kind in zip(OWN_ANCHOR_KINDS, HOUSEHOLD_ANCHOR_KINDS, strict=True):
+        loc_ids = pl.col(f"{own_kind}_loc_id").drop_nulls().unique().sort()
+        list_cols[f"{household_kind}_loc_ids"] = loc_ids
+
+    anchor_lists = other_members.group_by("user_id").agg(**list_cols)
+    person_lists = persons_df.select("user_id").join(anchor_lists, on="user_id", how="left", maintain_order="left")
+    empty_list = pl.lit([], dtype=pl.List(pl.String))
+
+    return person_lists.with_columns(pl.col(name).fill_null(empty_list) for name in list_cols)

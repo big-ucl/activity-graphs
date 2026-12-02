@@ -139,6 +139,7 @@ def make_schema(
         user_nodes=USER_NODE_SCHEMA,
         user_attributes=continuous_schema("user_attributes", num_attributes),
         anchor_status=TensorSchema("anchor_status", ()),
+        household=TensorSchema("household", ()),
         distances=continuous_schema("distances", 1),
         travel_times=continuous_schema("travel_times", num_travel_time_features),
         targets=continuous_schema("targets", 1),
@@ -405,9 +406,12 @@ class TestBuildScorer:
             use_tt=False,
             use_home_features=False,
             use_anchors=False,
+            use_household=False,
         )
         plain = build_feature_encoder(plain_features, locations, schema, HOME_PE)  # type: ignore[arg-type]
-        dist_features = InputFeatures(use_home_pe=False, use_tt=False, use_home_features=False, use_anchors=False)
+        dist_features = InputFeatures(
+            use_home_pe=False, use_tt=False, use_home_features=False, use_anchors=False, use_household=False
+        )
         dist = build_feature_encoder(dist_features, locations, schema, HOME_PE)  # type: ignore[arg-type]
         node_width = schema.locations.width + schema.access.width + locations.num_rwpe_features
 
@@ -558,12 +562,12 @@ class TestTrainerConfig:
 
 EXPECTED_VARIANTS = {
     "anchors": [
-        "MLP-noanc",
-        "MLP",
-        "TwoTower-4-noanc-nocontig-norail",
-        "TwoTower-4-nocontig-norail",
-        "Logit-noanc",
-        "Logit",
+        "MLP-noanc-nohh",
+        "MLP-nohh",
+        "TwoTower-4-noanc-nohh-nocontig-norail",
+        "TwoTower-4-nohh-nocontig-norail",
+        "Logit-noanc-nohh",
+        "Logit-nohh",
     ],
     "baselines": ["HomeZoneMF"],
     "comparison": [
@@ -591,6 +595,14 @@ EXPECTED_VARIANTS = {
         "ResMLP-2",
         "TwoTower-4-nohome-nocontig-norail",
         "TwoTower-4-nocontig-norail",
+    ],
+    "household": [
+        "MLP-nohh",
+        "MLP",
+        "TwoTower-4-nohh-nocontig-norail",
+        "TwoTower-4-nocontig-norail",
+        "Logit-nohh",
+        "Logit",
     ],
     "network_hops": ["MLP", "MLP-nonet", "MLP-nohpe"],
     "travel_times": ["MLP", "MLP-nott", "TwoTower-4", "TwoTower-4-nott"],

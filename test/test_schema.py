@@ -39,6 +39,7 @@ def dataset_schema() -> DatasetSchema:
         user_nodes=TensorSchema("user_nodes", (ColumnSpec("is_home", BINARY),)),
         user_attributes=user_attributes(),
         anchor_status=TensorSchema("anchor_status", ()),
+        household=TensorSchema("household", ()),
         distances=TensorSchema("distances", (ColumnSpec("distance", COUNT),)),
         travel_times=TensorSchema(
             "travel_times", (ColumnSpec("pt_time_min", COUNT), ColumnSpec("pt_reachable", BINARY))
@@ -154,6 +155,7 @@ class TestDatasetSchema:
             "user_nodes",
             "user_attributes",
             "anchor_status",
+            "household",
             "distances",
             "travel_times",
         ]
