@@ -38,7 +38,7 @@ def build_loss(cfg: LossConfig, max_recall_k: int) -> Loss:
     if cfg.type == "softmax":
         return _build_softmax_loss(max_recall_k)
     if cfg.type == "multinomial":
-        return _build_multinomial_loss(max_recall_k)
+        return _build_multinomial_loss()
 
     raise ValueError(f"Unknown loss type {cfg.type}")
 
@@ -112,10 +112,8 @@ def _softmax_loss(
     return -log_probs[pos_mask].mean()
 
 
-def _build_multinomial_loss(max_recall_k: int) -> Loss:
-    return Loss(
-        name="multinomial", loss_fn=_multinomial_loss, monitor=f"val_avg_recall@{max_recall_k}", monitor_mode="max"
-    )
+def _build_multinomial_loss() -> Loss:
+    return Loss(name="multinomial", loss_fn=_multinomial_loss, monitor="val_multinomial", monitor_mode="min")
 
 
 def _multinomial_loss(

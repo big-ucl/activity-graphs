@@ -10,7 +10,7 @@ import polars as pl
 import torch
 from omegaconf import DictConfig, OmegaConf
 
-from activitygraphs.config import Config, ModelConfig
+from activitygraphs.config import Config, LossConfig, ModelConfig
 from activitygraphs.datasets import HouseholdSplit, SurveyDataModule
 from activitygraphs.experiments.baselines import measure_baselines
 from activitygraphs.experiments.restore import (
@@ -32,10 +32,10 @@ from activitygraphs.training.losses import Loss, build_loss
 
 @dataclass(frozen=True)
 class ExperimentSetup:
-    """Shared experiment setup: dataset split, loss, baselines, and model hyperparameters.
+    """Shared experiment setup: dataset split, baselines, and model hyperparameters.
 
     Built once per experiment by ``setup_experiment``, so all experiments train against the
-    same split, loss, and baselines.
+    same split and baselines.
 
     Attributes:
         run_dir: Directory holding the config, results, checkpoints and logs written by the run. None on a
@@ -50,7 +50,6 @@ class ExperimentSetup:
     cfg: Config
     run_dir: Path | None
     datamodule: SurveyDataModule
-    loss: Loss
     models: dict[str, ModelConfig]
     variants: list[Variant]
     restored_variants: list[RestoredVariant]
@@ -173,7 +172,6 @@ def setup_experiment(cfg: Config, with_baselines: bool = True) -> ExperimentSetu
         cfg=cfg,
         run_dir=run_dir,
         datamodule=datamodule,
-        loss=loss,
         models=models,
         variants=variants,
         restored_variants=restored_variants,
@@ -184,6 +182,13 @@ def setup_experiment(cfg: Config, with_baselines: bool = True) -> ExperimentSetu
         debug=overfitting or cfg.train.debug,
         wandb_params=wandb_params,
     )
+
+
+def model_loss(model: ModelConfig, cfg: Config) -> Loss:
+    """Return the loss that trains ``model``: ``cfg.train.loss``, with each field set in ``model.loss`` replaced."""
+    loss_cfg = cfg.train.loss if model.loss is None else OmegaConf.merge(cfg.train.loss, model.loss)
+
+    return build_loss(cast(LossConfig, loss_cfg), cfg.train.max_recall_k)
 
 
 def _check_tested_across_datasets(

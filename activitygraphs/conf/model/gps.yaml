@@ -2,6 +2,7 @@ architecture: gps
 name: GTransformer-${.num_layers}
 lr: 1e-4
 weight_decay: 1e-4
+loss: null
 
 num_layers: 2
 num_heads: 4

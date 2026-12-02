@@ -117,9 +117,9 @@ class TestSoftmaxLoss:
         assert loss.requires_grad
 
 
-def test_multinomial_selects_checkpoints_on_the_average_recall_at_the_budget():
+def test_multinomial_selects_checkpoints_on_the_validation_likelihood():
     loss = build_loss(LossConfig(type="multinomial"), max_recall_k=50)
-    assert (loss.monitor, loss.monitor_mode) == ("val_avg_recall@50", "max")
+    assert (loss.monitor, loss.monitor_mode) == ("val_multinomial", "min")
 
 
 def _home_visits_batch(visited: torch.Tensor, home_node: torch.Tensor) -> UserBatch:

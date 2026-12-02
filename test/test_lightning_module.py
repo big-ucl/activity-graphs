@@ -540,6 +540,23 @@ class TestHomeExclusion:
 
         assert module.test_metrics["test_r_precision"].compute().item() == pytest.approx(0.0)
 
+    def test_logits_too_large_for_the_sigmoid_still_rank(self, monkeypatch):
+        """Softmax and the multinomial leave a constant per user free, so the logits can sit far above 17."""
+        module = make_module(store_score_vectors=True)
+        batch = make_batch(num_graphs=2, num_nodes=8, seed=5)
+        force_positive_per_graph(batch)
+        logged = capture_logs(module, monkeypatch)
+
+        shifted_logits = 40.0 + 0.01 * batch.visited
+        monkeypatch.setattr(module, "compute_logits", lambda _batch: shifted_logits)
+
+        with torch.no_grad():
+            module.test_step(batch, 0)
+        module.on_test_epoch_end()
+
+        assert logged["test_r_precision"] == pytest.approx(1.0)
+        assert module.per_user_columns["r_precision"] == pytest.approx([1.0, 1.0])
+
     def test_logs_how_many_users_the_headline_covers_and_drops(self, monkeypatch):
         """One user realises only their own home, so the exclusion leaves them nothing to rank."""
         module = make_module()
@@ -593,7 +610,7 @@ class TestRankingView:
         step, batch = self._step(monkeypatch)
         n_scored = batch.num_users * batch.num_nodes - batch.num_users
 
-        for values in (step.ranking.logits, step.ranking.probs, step.ranking.target, step.ranking.users):
+        for values in (step.ranking.logits, step.ranking.target, step.ranking.users):
             assert values.shape == (n_scored,)
 
     def test_the_full_tensors_still_cover_every_node(self, monkeypatch):

@@ -42,7 +42,6 @@ class RankingTensors:
     """
 
     logits: Tensor
-    probs: Tensor
     target: Tensor
     users: Tensor
     scored: Tensor
@@ -181,7 +180,7 @@ class RankingModule(L.LightningModule):
         if self.train_avg_recall is not None:
             ranking_tensors = self._compute_ranking_tensors(batch, out)
             avg_recall, _, _ = per_user_recall(
-                ranking_tensors.probs, ranking_tensors.target, ranking_tensors.users, self.max_recall_k, ()
+                ranking_tensors.logits, ranking_tensors.target, ranking_tensors.users, self.max_recall_k, ()
             )
             self.train_avg_recall.update(avg_recall)
             self.log(
@@ -202,7 +201,6 @@ class RankingModule(L.LightningModule):
 
         return RankingTensors(
             logits=flat_logits[scored_mask],
-            probs=flat_logits.sigmoid()[scored_mask],
             target=target[scored_mask],
             users=users[scored_mask],
             scored=scored_mask,
@@ -257,8 +255,8 @@ class RankingModule(L.LightningModule):
         ranking_tensors = eval_tensors.ranking
 
         # Ranking metrics
-        # Feed sigmoid (monotonic, preserves ranking), the same scores the per-user ranking and score vectors hold.
-        self.val_metrics.update(ranking_tensors.probs, ranking_tensors.target, indexes=ranking_tensors.users)
+        # Feed logits, the same scores the per-user ranking and score vectors hold.
+        self.val_metrics.update(ranking_tensors.logits, ranking_tensors.target, indexes=ranking_tensors.users)
 
         # Grid metrics
         grid_logits = eval_tensors.logits.reshape(batch.num_users, batch.num_nodes)
@@ -284,8 +282,8 @@ class RankingModule(L.LightningModule):
         node_home_hops = batch.home_hops.reshape(-1)
 
         # Ranking metrics
-        self.test_metrics.update(  # Feed sigmoid (see validation step)
-            ranking.probs, ranking.target, indexes=ranking.users
+        self.test_metrics.update(  # Feed logits (see validation step)
+            ranking.logits, ranking.target, indexes=ranking.users
         )
 
         # Grid metrics
@@ -294,7 +292,7 @@ class RankingModule(L.LightningModule):
 
         # Per-user metrics
         self.test_per_user.update(  # All nodes included, drops home node itself instead to allow full per-user comparison
-            eval_tensors.probs,
+            eval_tensors.logits,
             eval_tensors.target.long(),
             indexes=eval_tensors.users,
             exclude=~ranking.scored,

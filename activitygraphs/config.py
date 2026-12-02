@@ -457,12 +457,15 @@ class ModelConfig:
         name: Name the architecture is reported under; a variant appends its flags to it.
         lr: Initial AdamW learning rate.
         weight_decay: AdamW weight decay.
+        loss: Loss settings of this model, each replacing the same field of ``train.loss``. None trains the model with
+            ``train.loss``.
     """
 
     architecture: str
     name: str
     lr: float
     weight_decay: float
+    loss: LossConfig | None
 
 
 @dataclass

@@ -2,6 +2,7 @@ architecture: two_tower
 name: TwoTower-${.num_gcn_layers}
 lr: 1e-3
 weight_decay: 1e-4
+loss: null
 
 num_pre_layers: 1
 num_gcn_layers: 4

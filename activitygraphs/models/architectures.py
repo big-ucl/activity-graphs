@@ -19,6 +19,7 @@ from activitygraphs.config import (
 from activitygraphs.datasets.locations import Locations
 from activitygraphs.models.baselines import HomeZoneMFBaseline
 from activitygraphs.models.features import (
+    AccessFeatures,
     EdgeEncoder,
     FeatureEncoder,
     FeatureSource,
@@ -26,16 +27,19 @@ from activitygraphs.models.features import (
     HomeDistance,
     HomeTravelTimes,
     InputFeatures,
+    LocationFeatures,
     ProjectedLocationFeatures,
     build_edge_encoder,
     build_feature_encoder,
     build_node_feature_encoder,
 )
+from activitygraphs.models.logit import AttributeDummies, CompositeSize, DestinationLogit, TannerDistance
 from activitygraphs.models.networks import GAT, GraphTransformer, NodeMLP, ResMLP
 from activitygraphs.models.schema_encoder import SchemaEncoder
 from activitygraphs.models.scorers import EncodedScorer, GraphScorer, NodeScorer, Scorer
 from activitygraphs.models.two_tower import LocationBias, MLPBias, NodeBias, NodeTower, TwoTowerScorer, UserTower
 from activitygraphs.schema import DatasetSchema
+from activitygraphs.tensors.bundles import OPPORTUNITY_COLUMNS
 
 type ScorerBuilder = Callable[[ModelConfig, InputFeatures, Locations, DatasetSchema, HomePEConfig], Scorer]
 type EncodedScorerBuilder = Callable[[FeatureEncoder, torch.nn.Module, EdgeEncoder], EncodedScorer]
@@ -57,6 +61,17 @@ class NetworkSizes:
 
 
 TWO_TOWER_BIASES = ("location", "embedding_mlp", "feature_mlp", "node")
+
+LOGIT_UNREAD_FLAGS = frozenset({
+    "use_home_pe",
+    "use_rwpe",
+    "use_network_hops",
+    "use_home_features",
+    "use_contiguity_edges",
+    "use_rail_edges",
+    "use_rail_pairs",
+})
+"""The ``InputFeatures`` flags that the destination choice logit does not read."""
 
 NORMS: dict[str, Callable[[int], torch.nn.Module]] = {
     "layer_norm": torch.nn.LayerNorm,
@@ -220,6 +235,41 @@ def _build_home_zone_mf(
     return HomeZoneMFBaseline(locations.num_nodes, home_zone_mf.n_factors)
 
 
+def _build_logit(
+    config: ModelConfig,
+    features: InputFeatures,
+    locations: Locations,
+    schema: DatasetSchema,
+    home_pe_cfg: HomePEConfig,
+) -> DestinationLogit:
+    """Instantiate a ``DestinationLogit`` for the input ``features``.
+
+    The terms of each (user, node) pair are the location features, the accessibility features (``use_access``), the
+    Tanner terms of the distance from home (``use_dist``) and the travel times from home (``use_tt``). The user
+    attributes (``use_demographics``) enter as main effects and crossed with every term.
+
+    Raises:
+        ValueError: If a flag of ``LOGIT_UNREAD_FLAGS`` differs from its default.
+    """
+    unread_departures = sorted(LOGIT_UNREAD_FLAGS.intersection(features.departures))
+    if unread_departures:
+        raise ValueError(f"The logit does not read {unread_departures}, so they must keep their defaults")
+
+    sources: list[FeatureSource] = [LocationFeatures(schema.locations)]
+    if features.use_access:
+        sources.append(AccessFeatures(schema.access))
+    if features.use_dist:
+        sources.append(TannerDistance())
+    if features.use_tt:
+        sources.append(HomeTravelTimes(schema.travel_times))
+
+    terms = FeatureEncoder(sources)
+    attributes = AttributeDummies(schema.user_attributes) if features.use_demographics else None
+    size = CompositeSize(len(OPPORTUNITY_COLUMNS))
+
+    return DestinationLogit(terms, attributes, size)
+
+
 def _build_two_tower_scorer(
     config: ModelConfig,
     features: InputFeatures,
@@ -238,7 +288,8 @@ def _build_two_tower_scorer(
       distance from home (``use_dist``) and travel times from home (``use_tt``).
 
     Raises:
-        ValueError: If ``config.bias`` is not one of ``TWO_TOWER_BIASES``.
+        ValueError: If ``config.bias`` is not one of ``TWO_TOWER_BIASES``, or if both ``features.use_demographics``
+            and ``features.use_home_features`` are off, which leaves the user tower no input.
     """
     two_tower = cast(TwoTowerConfig, config)
     embedding_dim = two_tower.embedding_dim
@@ -248,6 +299,8 @@ def _build_two_tower_scorer(
 
     if two_tower.bias not in TWO_TOWER_BIASES:
         raise ValueError(f"The two-tower bias is one of {TWO_TOWER_BIASES}, got {two_tower.bias!r}")
+    if not features.use_demographics and not features.use_home_features:
+        raise ValueError("The user tower needs the user attributes or the home embedding as input.")
 
     node_embedding_dim = embedding_dim if two_tower.node_embedding else None
     node_encoder = build_node_feature_encoder(features, locations, schema, node_embedding_dim)
@@ -352,5 +405,6 @@ BUILDERS: dict[str, ScorerBuilder] = {
     "gat": _encoded_scorer(_build_gat, _build_graph_scorer),
     "gps": _encoded_scorer(_build_gps, _build_graph_scorer),
     "home_zone_mf": _build_home_zone_mf,
+    "logit": _build_logit,
     "two_tower": _build_two_tower_scorer,
 }

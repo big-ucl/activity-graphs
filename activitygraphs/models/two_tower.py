@@ -45,16 +45,10 @@ class UserTower(torch.nn.Module):
             ``NodeMLP``.
         attributes: Encodes the user attributes. None leaves them out.
         use_home: Feed the node embedding of the user's home to ``network``.
-
-    Raises:
-        ValueError: If ``attributes`` is None and ``use_home`` is off, which leaves the tower no input.
     """
 
     def __init__(self, network: torch.nn.Module, attributes: SchemaEncoder | None, use_home: bool):
         super().__init__()
-        if attributes is None and not use_home:
-            raise ValueError("The user tower needs the user attributes or the home embedding as input.")
-
         self.network = network
         self.attributes = attributes
         self.use_home = use_home

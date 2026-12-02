@@ -47,7 +47,7 @@ from activitygraphs.experiments.results import (
     save_results,
 )
 from activitygraphs.experiments.runners import _run_variants
-from activitygraphs.experiments.setup import ExperimentSetup, _check_tested_across_datasets
+from activitygraphs.experiments.setup import ExperimentSetup, _check_tested_across_datasets, model_loss
 from activitygraphs.experiments.training import (
     WandBParams,
     _build_callbacks,
@@ -109,7 +109,6 @@ def make_setup(cfg: Config, train_seeds: list[int], variants: list[Variant]) -> 
         cfg=cfg,
         run_dir=None,
         datamodule=types.SimpleNamespace(locations=None, schema=None),  # type: ignore[arg-type]
-        loss=None,  # type: ignore[arg-type]
         models=dict(cfg.models),
         variants=variants,
         restored_variants=[],
@@ -254,10 +253,10 @@ def make_model_frame(name: str, seed: int | None = 42) -> pl.DataFrame:
 
 class TestVariant:
     def test_the_models_as_configured_have_no_suffixes(self, cfg):
-        keys = ["mlp", "res_mlp", "gat", "gps", "two_tower", "home_zone_mf"]
+        keys = ["mlp", "res_mlp", "gat", "gps", "two_tower", "home_zone_mf", "logit"]
         names = [Variant(cfg.models[key]).name for key in keys]
 
-        assert names == ["MLP", "ResMLP-2", "GATv2-8", "GTransformer-2", "TwoTower-4", "HomeZoneMF"]
+        assert names == ["MLP", "ResMLP-2", "GATv2-8", "GTransformer-2", "TwoTower-4", "HomeZoneMF", "Logit"]
 
     @pytest.mark.parametrize(("flag", "suffix"), FEATURE_SUFFIXES.items())
     def test_a_flag_off_its_default_adds_its_suffix(self, cfg, flag, suffix):
@@ -353,8 +352,19 @@ def scorer_of(model, features: InputFeatures = DEFAULT_FEATURES, schema: Dataset
     return build_scorer(model, features, locations, schema, HOME_PE)  # type: ignore[arg-type]
 
 
+class TestModelLoss:
+    def test_a_model_with_no_loss_trains_with_the_train_loss(self, cfg):
+        assert model_loss(cfg.models.mlp, cfg).name == cfg.train.loss.type
+
+    def test_the_loss_of_a_model_replaces_the_fields_it_sets(self, cfg):
+        trained_with_bpr = with_overrides(cfg.models.mlp, {"loss": {"type": "bpr"}})
+
+        assert model_loss(cfg.models.logit, cfg).name == "multinomial"
+        assert model_loss(trained_with_bpr, cfg).name == "bpr"
+
+
 class TestBuildScorer:
-    @pytest.mark.parametrize("key", ["mlp", "res_mlp", "gat", "gps", "home_zone_mf", "two_tower"])
+    @pytest.mark.parametrize("key", ["mlp", "res_mlp", "gat", "gps", "home_zone_mf", "two_tower", "logit"])
     def test_every_architecture_builds(self, cfg, key):
         assert isinstance(scorer_of(cfg.models[key]), torch.nn.Module)
 
@@ -444,7 +454,7 @@ class TestBuildScorer:
 
         assert with_pe.out_dim - plain.out_dim == HOME_PE.bins
 
-    @pytest.mark.parametrize("key", ["mlp", "res_mlp", "gat", "gps"])
+    @pytest.mark.parametrize("key", ["mlp", "res_mlp", "gat", "gps", "logit"])
     def test_every_network_scores_every_node_of_every_user(self, cfg, key):
         locations, users = make_survey()
         scorer = build_scorer(cfg.models[key], DEFAULT_FEATURES, locations, make_schema(), HOME_PE)
@@ -488,6 +498,11 @@ class TestBuildScorer:
 
         with pytest.raises(ValueError, match="user tower"):
             scorer_of(cfg.models.two_tower, features)
+
+    @pytest.mark.parametrize("flag", ["use_rwpe", "use_home_features", "use_contiguity_edges"])
+    def test_the_logit_refuses_a_flag_it_does_not_read(self, cfg, flag):
+        with pytest.raises(ValueError, match=flag):
+            scorer_of(cfg.models.logit, InputFeatures(**{flag: False}))
 
     def test_gat_norm_follows_the_config(self, cfg):
         normed = scorer_of(cfg.models.gat)
@@ -554,6 +569,7 @@ EXPECTED_VARIANTS = {
     "demographics_ablation": ["MLP", "MLP-nodemo", "GATv2-2", "GATv2-2-nodemo"],
     "depth_sweep": ["MLP", "GATv2-1", "GATv2-2", "GATv2-4", "GATv2-8"],
     "headline": ["MLP", "GATv2-2", "TwoTower-4", "HomeZoneMF"],
+    "demographic_logit": ["Logit", "Logit-nodemo", "MLP-nohome", "MLP", "TwoTower-4"],
     "home_features": [
         "MLP-nohome",
         "MLP",

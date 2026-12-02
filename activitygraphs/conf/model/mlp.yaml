@@ -2,6 +2,7 @@ architecture: mlp
 name: MLP
 lr: 1e-3
 weight_decay: 1e-4
+loss: null
 
 num_layers: 3
 hidden_channels: 128

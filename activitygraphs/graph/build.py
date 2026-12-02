@@ -88,7 +88,8 @@ class GraphTables:
 def load_graph(survey: SurveyData, cfg: DataConfig, project_root: Path | None = None) -> GraphTables:
     """Load the graph from cache, or build and cache it.
 
-    Cached parquet files are stored under ``cfg.paths.processed/Graph/``.
+    Cached parquet files are stored under ``cfg.paths.processed/Graph/``. When the nodes table alone is missing, only
+    the nodes are rebuilt, and the cached edges and travel times are kept.
 
     Args:
         survey: Survey from which to build the graph, nodes are survey ``zone``.
@@ -100,6 +101,21 @@ def load_graph(survey: SurveyData, cfg: DataConfig, project_root: Path | None = 
     """
     root = get_project_root(project_root)
     graph_path = root / cfg.paths.processed / GRAPH_DIR
+    nodes_path = graph_path / GraphFile.NODES
+    other_files = [file for file in GraphTables.file_names() if file != GraphFile.NODES]
+
+    if all((graph_path / file).exists() for file in other_files) and not nodes_path.exists():
+        loader = survey_loader(cfg)
+        zones_gdf = survey.with_filter("zone").locations_gdf
+        overture = Overture.load(zones_gdf, cfg.inputs.overture, root)
+        statistics = loader.read_statistics(cfg, root)
+
+        pt_inputs = cast(PTPaths, cfg.inputs)
+        gtfs = read_gtfs(pt_inputs.gtfs, root / cfg.paths.gtfs)
+        junctions = read_motorway_junctions(root / cfg.paths.osm / pt_inputs.osm_extract)
+
+        nodes_gdf, _ = _build_nodes(zones_gdf, overture, statistics, loader, gtfs, junctions)
+        nodes_gdf.to_crs(CRS).to_parquet(nodes_path)
 
     if not all((graph_path / file).exists() for file in GraphTables.file_names()):
         loader = survey_loader(cfg)
@@ -156,22 +172,13 @@ def _build_graph[S](
         The nodes, the contiguity edges, the rail edges and the travel times of the graph, the nodes and the contiguity
         edges in ``CRS``.
     """
-    utm_crs = zones_gdf.estimate_utm_crs()
-    zones_gdf = zones_gdf.to_crs(utm_crs)
-
-    zones_gdf = loader.add_statistics(zones_gdf, statistics)
-    zones_gdf = overture.add_poi_counts(zones_gdf)
-    zones_gdf = overture.add_land_uses(zones_gdf)
-    zones_gdf = zones_gdf.set_index("loc_id")
-
-    nodes_gdf, contiguity_edges_gdf = c2g.contiguity_graph(zones_gdf, set_point_nodes=True)
+    nodes_gdf, contiguity_edges_gdf = _build_nodes(zones_gdf, overture, statistics, loader, gtfs, junctions)
 
     if loader.build_extra_edges is not None:
         extra_edges = loader.build_extra_edges(nodes_gdf, contiguity_edges_gdf)
         contiguity_edges_gdf = cast(gpd.GeoDataFrame, pd.concat([contiguity_edges_gdf, extra_edges]))
         contiguity_edges_gdf = c2g.canonicalize_edges(contiguity_edges_gdf)
 
-    nodes_gdf = add_access_features(nodes_gdf, gtfs, junctions)
     rail_edges = build_rail_edges(nodes_gdf, gtfs)
     pt_travel_times = build_pt_travel_times(nodes_gdf, osm_path, pt_feed_paths, gtfs.service_date)
     road_travel_times = build_road_travel_times(nodes_gdf, osm_path, osrm_dir)
@@ -183,6 +190,42 @@ def _build_graph[S](
     edges = {EdgeKind.CONTIGUITY: contiguity_edges, EdgeKind.RAIL: rail_edges}
 
     return GraphTables(nodes=nodes, edges=edges, travel_times=travel_times)
+
+
+def _build_nodes[S](
+    zones_gdf: gpd.GeoDataFrame,
+    overture: Overture,
+    statistics: S,
+    loader: SurveyLoader[Any, S],
+    gtfs: GTFSTables,
+    junctions: gpd.GeoSeries,
+) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
+    """Build the nodes of the contiguity graph over ``zones_gdf``, with census stats, POIs, land uses and access.
+
+    Args:
+        zones_gdf: Zone locations, with polygon geometry and a ``loc_id`` column.
+        overture: Overture POIs and land uses covering the zones.
+        statistics: Census statistics from ``loader.read_statistics``.
+        loader: The survey's loader, which adds the statistics.
+        gtfs: The GTFS feeds of the dataset, read for the rail stations and the peak departures.
+        junctions: The motorway junctions around the zones.
+
+    Returns:
+        The nodes indexed by ``loc_id``, and the contiguity edges between them before any extra edge, both in the UTM
+        CRS of the zones.
+    """
+    utm_crs = zones_gdf.estimate_utm_crs()
+    zones_gdf = zones_gdf.to_crs(utm_crs)
+
+    zones_gdf = loader.add_statistics(zones_gdf, statistics)
+    zones_gdf = overture.add_poi_counts(zones_gdf)
+    zones_gdf = overture.add_land_uses(zones_gdf)
+    zones_gdf = zones_gdf.set_index("loc_id")
+
+    nodes_gdf, contiguity_edges_gdf = c2g.contiguity_graph(zones_gdf, set_point_nodes=True)
+    nodes_gdf = add_access_features(nodes_gdf, gtfs, junctions)
+
+    return nodes_gdf, contiguity_edges_gdf
 
 
 def _edge_table_file(kind: EdgeKind) -> str:

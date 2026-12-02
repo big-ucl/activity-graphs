@@ -1,0 +1,11 @@
+# @package _global_
+# The destination choice logit with and without the demographics, beside the MLP with and without the node features
+# of the user's home, the two-tower model, and the baselines. The logit trains with its own multinomial loss.
+experiment:
+  name: demographic_logit
+  variants:
+    - { model: logit }
+    - { model: logit, features: { use_demographics: false } }
+    - { model: mlp, features: { use_home_features: false } }
+    - { model: mlp }
+    - { model: two_tower }

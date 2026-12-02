@@ -2,6 +2,7 @@ architecture: res_mlp
 name: ResMLP-${.num_res_layers}
 lr: 1e-3
 weight_decay: 1e-4
+loss: null
 
 num_pre_layers: 1
 num_res_layers: 2
