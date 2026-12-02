@@ -18,6 +18,7 @@ from activitygraphs.graph.rail import EDGE_INDEX_NAMES, RAIL_EDGE_SCHEMA
 from activitygraphs.graph.travel_times import TRAVEL_TIME_SCHEMA
 from activitygraphs.schema import ColumnKind, ColumnSpec, DatasetSchema, EdgeKind, TensorSchema, infer_schema
 from activitygraphs.surveys.base import SurveyData
+from activitygraphs.surveys.demographics import ANCHOR_KINDS
 from activitygraphs.surveys.overture import LAND_USE_PREFIX, POI_PREFIX
 from activitygraphs.surveys.registry import load_survey
 from activitygraphs.surveys.statistics import AREA_COLUMN
@@ -51,6 +52,16 @@ DISTANCE_SCHEMA = TensorSchema("distances", (ColumnSpec("home_distance", ColumnK
 TARGET_SCHEMA = TensorSchema("targets", (ColumnSpec("is_visited", ColumnKind.BINARY),))
 EDGE_SCHEMAS = {EdgeKind.CONTIGUITY: CONTIGUITY_EDGE_SCHEMA, EdgeKind.RAIL: RAIL_EDGE_SCHEMA}
 
+TARGET_PURPOSES = (
+    Purpose.SHOP,
+    Purpose.OTHER,
+    Purpose.VISIT,
+    Purpose.PERSONAL,
+    Purpose.ENTERTAINMENT,
+    Purpose.LEISURE_OTHER,
+)
+"""The purposes of the visits in the visit labels: the non-mandatory activities."""
+
 COUNT_COLUMNS = (*OPPORTUNITY_COLUMNS, AREA_COLUMN)
 """Location feature columns that contain a count or an area, scaled by log1p before z-scoring."""
 
@@ -76,18 +87,59 @@ def _build_home_nodes(survey: SurveyData) -> torch.Tensor:
 
 
 def _build_visit_labels(survey: SurveyData, purposes: Collection[Purpose]) -> torch.Tensor:
-    """Build each user's visit labels over all graph nodes, from the visits made for one of ``purposes``.
+    """Build each user's visit labels over all graph nodes, from the trips that arrive for one of ``purposes``.
 
     Args:
         survey: The survey whose users and locations index the labels.
-        purposes: The visit purposes that count as a visit.
+        purposes: The trip purposes that count as a visit.
 
     Returns:
-        Float tensor of shape ``[n_users, n_nodes]``, one at each node the user visited for one of ``purposes``.
+        Float tensor of shape ``[n_users, n_nodes]``, one at each node the user arrived at for one of ``purposes``.
     """
-    visits = survey.location_visits.filter(pl.col("purpose").cast(pl.String).is_in([str(p) for p in purposes]))
+    purpose_names = [str(purpose) for purpose in purposes]
+    arrivals = survey.aggregated_journeys.filter(pl.col("arr_purpose").cast(pl.String).is_in(purpose_names))
+    visits = arrivals.select("user_id", loc_id="arr_loc_id")
 
     return _build_user_node_indicator(survey, visits, "is_visited")
+
+
+def _build_anchor_nodes(survey: SurveyData) -> torch.Tensor:
+    """Build the anchor node of each user for each kind of ``ANCHOR_KINDS``, -1 where the user has none.
+
+    Returns:
+        Int64 tensor of shape ``[n_users, n_anchor_kinds]``.
+
+    Raises:
+        ValueError: A user has more than one anchor of a kind.
+    """
+    location_to_node = {loc_id: node_idx for node_idx, loc_id in enumerate(survey.locations_df["loc_id"])}
+    anchors = survey.anchor_locations.filter(pl.col("loc_id").is_in(list(location_to_node)))
+    if anchors.select("user_id", "kind").is_duplicated().any():
+        raise ValueError("A user has more than one anchor of a kind.")
+
+    users = survey.user_ids.to_frame()
+    columns = []
+    for kind in ANCHOR_KINDS:
+        kind_nodes = anchors.filter(kind=kind).select(
+            "user_id", node=pl.col("loc_id").replace_strict(location_to_node, return_dtype=pl.Int64)
+        )
+        user_nodes = users.join(kind_nodes, on="user_id", how="left", maintain_order="left")
+        columns.append(torch.tensor(user_nodes["node"].fill_null(-1).to_numpy(), dtype=torch.long))
+
+    return torch.stack(columns, dim=1)
+
+
+def _build_anchor_status(survey: SurveyData) -> torch.Tensor:
+    """Build the anchor status codes of each user, following ``survey.anchor_status_schema``.
+
+    Returns:
+        Int64 tensor of shape ``[n_users, n_anchor_status]``; zero columns if the survey has no anchor status.
+    """
+    columns = [torch.empty((len(survey.user_ids), 0), dtype=torch.long)]
+    for spec in survey.anchor_status_schema.columns:
+        columns.append(_encode_categories(survey.users_df[spec.name], spec).unsqueeze(1))
+
+    return torch.cat(columns, dim=1)
 
 
 def _build_user_node_indicator(survey: SurveyData, indicator_df: pl.DataFrame, col_name: str) -> torch.Tensor:
@@ -309,10 +361,12 @@ def build_tensors(survey: SurveyData, graph: GraphTables) -> SurveyTensors:
     attributes, attributes_cat = _build_user_attributes(survey)
     users = UserTensors(
         home_node=_build_home_nodes(survey),
-        visited=_build_visit_labels(survey, list(Purpose)),
+        visited=_build_visit_labels(survey, TARGET_PURPOSES),
         attributes=attributes,
         attributes_cat=attributes_cat,
         group_ids=_build_group_ids(survey),
+        anchor_nodes=_build_anchor_nodes(survey),
+        anchor_status=_build_anchor_status(survey),
         user_ids=_build_user_ids(survey),
     )
 
@@ -381,6 +435,7 @@ def _build_schema(survey: SurveyData, nodes_gdf: gpd.GeoDataFrame, node_feature_
         edges=EDGE_SCHEMAS,
         user_nodes=USER_NODE_SCHEMA,
         user_attributes=survey.demographics_schema,
+        anchor_status=survey.anchor_status_schema,
         distances=DISTANCE_SCHEMA,
         travel_times=TRAVEL_TIME_SCHEMA,
         targets=TARGET_SCHEMA,

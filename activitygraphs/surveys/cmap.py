@@ -26,8 +26,21 @@ from activitygraphs.base import (
 )
 from activitygraphs.config import CMAPDataConfig
 from activitygraphs.schema import TensorSchema
-from activitygraphs.surveys.base import NA, DataFrameStore, SurveyData, SurveyLoader, build_special_locations
-from activitygraphs.surveys.demographics import DEMOGRAPHICS_SCHEMA, INCOME_QUARTILES, quantile_bands, vehicle_band
+from activitygraphs.surveys.base import (
+    NA,
+    DataFrameStore,
+    SurveyData,
+    SurveyLoader,
+    build_special_locations,
+    user_anchor_locations,
+)
+from activitygraphs.surveys.demographics import (
+    ANCHOR_STATUS_SCHEMA,
+    DEMOGRAPHICS_SCHEMA,
+    INCOME_QUARTILES,
+    quantile_bands,
+    vehicle_band,
+)
 from activitygraphs.surveys.statistics import AREA_COLUMN, JOBS_COLUMN, POPULATION_COLUMN
 from activitygraphs.utils import (
     add_lon_lat_from_centroid,
@@ -127,6 +140,17 @@ STUDENT_MAP = invert_mapping({
 
 TRANSIT_PASS_COLUMNS = [f"transit_pass_{option}" for option in range(1, 6)]
 
+JOB_TYPE_STATUS_MAP = invert_mapping({
+    "fixed": [1],
+    "no_fixed": [2, 4, 5, 6],
+    "at_home": [3],
+    "hybrid": [7],
+})
+"""Map from the work location type of the primary job (``job_type``) to the work status."""
+
+TRACT_CODE_LENGTH = 11
+"""Number of digits of a census tract code; shorter codes are missing-value sentinels."""
+
 
 # =========================================
 # Survey
@@ -176,6 +200,16 @@ class CMAPSurvey(SurveyData, DataFrameStore):
     def demographics_schema(self) -> TensorSchema:
         """Schema of the demographic columns in ``users_df``, in tensor column order."""
         return DEMOGRAPHICS_SCHEMA
+
+    @property
+    def anchor_status_schema(self) -> TensorSchema:
+        """Schema of the anchor status columns in ``users_df``, in tensor column order."""
+        return ANCHOR_STATUS_SCHEMA
+
+    @cached_property
+    def anchor_locations(self) -> pl.DataFrame:
+        """Each user's anchor locations, one row per (``user_id``, ``kind``, ``loc_id``), from the person record."""
+        return user_anchor_locations(self.users_df)
 
     def _copy(self, filters: list[str] | None = None) -> Self:
         return type(self)(self._locations_gdf, self._user_journeys_df, self.users_df, filters)
@@ -420,7 +454,20 @@ def _build_cmap_users(
         .when(age.is_in(AGE_CODES_UNDER_12))
         .then(pl.lit(False))
         .otherwise(pl.lit(None, dtype=pl.Boolean)),
+        job_type=pl.col("job_type"),
+        work_tract=pl.col("work_tract_2020"),
+        school_tract=pl.col("school_tract_2020"),
     )
+    persons_df = persons_df.with_columns(
+        work_status=_work_status(locations_gdf),
+        study_status=_study_status(locations_gdf),
+        work_zone=_census_tract_to_loc_id("work_tract", locations_gdf),
+        study_zone=_census_tract_to_loc_id("school_tract", locations_gdf),
+    )
+    persons_df = persons_df.with_columns(
+        work_loc_id=pl.when(pl.col("work_status").is_in(["fixed", "hybrid"])).then(pl.col("work_zone")),
+        study_loc_id=pl.when(pl.col("study_status") == "fixed").then(pl.col("study_zone")),
+    ).drop("job_type", "work_tract", "school_tract", "work_zone", "study_zone")
 
     # Filter out users which have only journeys to NA
     journey_user_ids = user_journeys_df.filter((pl.col("dep_loc_id") != NA) | (pl.col("arr_loc_id") != NA))
@@ -431,3 +478,55 @@ def _build_cmap_users(
     users_df = users_df.sort("user_id")
 
     return check_schema(users_df, USER_SCHEMA)
+
+
+def _work_status(locations_gdf: gpd.GeoDataFrame) -> pl.Expr:
+    """Return the status of the primary workplace of each person, one of ``WORK_STATUSES``, null where unknown.
+
+    Reads the ``employment_status``, ``job_type`` and ``work_tract`` columns. A workplace tract outside the tracts of
+    ``locations_gdf`` makes a fixed or hybrid workplace ``outside``. A fixed or hybrid workplace with no tract is unknown.
+    """
+    job_status = pl.col("job_type").replace_strict(JOB_TYPE_STATUS_MAP, default=None, return_dtype=pl.String)
+    has_workplace = job_status.is_in(["fixed", "hybrid"]) | job_status.is_null()
+
+    return (
+        pl
+        .when(pl.col("employment_status") == "not_employed")
+        .then(pl.lit("not_employed"))
+        .when(job_status.is_in(["no_fixed", "at_home"]))
+        .then(job_status)
+        .when(has_workplace)
+        .then(_tract_status("work_tract", job_status.fill_null("fixed"), locations_gdf))
+    )
+
+
+def _study_status(locations_gdf: gpd.GeoDataFrame) -> pl.Expr:
+    """Return the status of the school of each person, one of ``STUDY_STATUSES``, null where unknown.
+
+    Reads the ``student_status`` and ``school_tract`` columns.
+    """
+    return (
+        pl
+        .when(pl.col("student_status") == "not_student")
+        .then(pl.lit("not_student"))
+        .otherwise(_tract_status("school_tract", pl.lit("fixed"), locations_gdf))
+    )
+
+
+def _tract_status(tract_col: str, status_in_region: pl.Expr, locations_gdf: gpd.GeoDataFrame) -> pl.Expr:
+    """Return ``status_in_region`` where the tract of ``tract_col`` is a tract of ``locations_gdf``.
+
+    Returns ``outside`` where the tract is a valid code outside the region, and null where the tract is missing.
+    """
+    tract = pl.col(tract_col).cast(pl.String)
+    is_in_region = _census_tract_to_loc_id(tract_col, locations_gdf) != NA
+    is_valid_code = tract.str.len_chars() == TRACT_CODE_LENGTH
+
+    return (
+        pl
+        .when(is_in_region)
+        .then(status_in_region)
+        .when(is_valid_code)
+        .then(pl.lit("outside"))
+        .otherwise(pl.lit(None, dtype=pl.String))
+    )

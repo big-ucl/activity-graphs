@@ -44,6 +44,8 @@ class UserDataset(torch.utils.data.Dataset):
             visited=users.visited[index],
             attributes=users.attributes[index],
             attributes_cat=users.attributes_cat[index],
+            anchor_nodes=users.anchor_nodes[index],
+            anchor_status=users.anchor_status[index],
         )
 
 

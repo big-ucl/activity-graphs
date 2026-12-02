@@ -7,6 +7,7 @@ from torch.utils.data import DataLoader
 from activitygraphs.datasets import Locations, UserBatch, UserDataset, Users
 from activitygraphs.datasets.locations import _compute_hop_distance
 from activitygraphs.schema import EdgeKind
+from activitygraphs.surveys.demographics import ANCHOR_KINDS
 from activitygraphs.tensors import EdgeTensors
 from activitygraphs.tensors.bundles import OPPORTUNITY_COLUMNS
 
@@ -102,6 +103,8 @@ def make_users(
         attributes=attributes,
         attributes_cat=attributes_cat,
         group_ids=torch.arange(num_users),
+        anchor_nodes=torch.full((num_users, len(ANCHOR_KINDS)), -1, dtype=torch.long),
+        anchor_status=torch.zeros(num_users, 0, dtype=torch.long),
         user_ids=pl.DataFrame({"user_id": [f"u{user}" for user in range(num_users)]}),
     )
 

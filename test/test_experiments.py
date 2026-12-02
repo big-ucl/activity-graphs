@@ -87,7 +87,7 @@ from activitygraphs.runs import (
     RESULTS_FILE,
     SCORES_FILE,
 )
-from activitygraphs.schema import DatasetSchema, EdgeKind
+from activitygraphs.schema import DatasetSchema, EdgeKind, TensorSchema
 from activitygraphs.tensors.build import USER_NODE_SCHEMA
 from activitygraphs.training.losses import _build_bce_loss, build_loss
 from activitygraphs.utils import get_project_root
@@ -138,6 +138,7 @@ def make_schema(
         },
         user_nodes=USER_NODE_SCHEMA,
         user_attributes=continuous_schema("user_attributes", num_attributes),
+        anchor_status=TensorSchema("anchor_status", ()),
         distances=continuous_schema("distances", 1),
         travel_times=continuous_schema("travel_times", num_travel_time_features),
         targets=continuous_schema("targets", 1),
@@ -398,10 +399,15 @@ class TestBuildScorer:
     def test_input_width_follows_the_variant_features(self, cfg):
         locations, schema = make_locations(), make_schema()
         plain_features = InputFeatures(
-            use_home_pe=False, use_dist=False, use_demographics=False, use_tt=False, use_home_features=False
+            use_home_pe=False,
+            use_dist=False,
+            use_demographics=False,
+            use_tt=False,
+            use_home_features=False,
+            use_anchors=False,
         )
         plain = build_feature_encoder(plain_features, locations, schema, HOME_PE)  # type: ignore[arg-type]
-        dist_features = InputFeatures(use_home_pe=False, use_tt=False, use_home_features=False)
+        dist_features = InputFeatures(use_home_pe=False, use_tt=False, use_home_features=False, use_anchors=False)
         dist = build_feature_encoder(dist_features, locations, schema, HOME_PE)  # type: ignore[arg-type]
         node_width = schema.locations.width + schema.access.width + locations.num_rwpe_features
 
@@ -551,6 +557,14 @@ class TestTrainerConfig:
 
 
 EXPECTED_VARIANTS = {
+    "anchors": [
+        "MLP-noanc",
+        "MLP",
+        "TwoTower-4-noanc-nocontig-norail",
+        "TwoTower-4-nocontig-norail",
+        "Logit-noanc",
+        "Logit",
+    ],
     "baselines": ["HomeZoneMF"],
     "comparison": [
         "MLP-nohpe-nodist",

@@ -8,6 +8,7 @@ from activitygraphs.config import Config
 from activitygraphs.datasets import SurveyDataModule
 from activitygraphs.experiments.training import WandBParams, evaluate_baseline
 from activitygraphs.models.baselines import (
+    AnchorGravityBaseline,
     ConditionalGravityBaseline,
     ConditionalVisitFrequencyBaseline,
     DistanceDecayBaseline,
@@ -127,4 +128,5 @@ def _closed_form_baselines(num_nodes: int, travel_time_schema: TensorSchema) -> 
         BaselineSpec("GravityLogsumDist", LogsumGravityBaseline(travel_time_schema, with_distance=True)),
         BaselineSpec("GravityBinned", GravityBinnedBaseline()),
         BaselineSpec("ConditionalGravity", ConditionalGravityBaseline(gravity)),
+        BaselineSpec("GravityAnchors", AnchorGravityBaseline()),
     ]

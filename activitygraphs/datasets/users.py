@@ -21,6 +21,9 @@ class Users:
         attributes: Numeric user attributes, ``[num_users, n_numeric_attr]``.
         attributes_cat: Categorical user attribute codes, int64, ``[num_users, n_categorical_attr]``.
         group_ids: Household group id of each user, ``[num_users]``.
+        anchor_nodes: Anchor node of each user for each kind of ``ANCHOR_KINDS``, -1 where the user has no anchor of
+            that kind, int64, ``[num_users, num_anchor_kinds]``.
+        anchor_status: Anchor status codes of each user, int64, ``[num_users, n_anchor_status]``.
         user_ids: Survey ``user_id`` and ``hh_id`` of each user, one row per user.
     """
 
@@ -29,6 +32,8 @@ class Users:
     attributes: torch.Tensor
     attributes_cat: torch.Tensor
     group_ids: torch.Tensor
+    anchor_nodes: torch.Tensor
+    anchor_status: torch.Tensor
     user_ids: pl.DataFrame
 
     @classmethod
@@ -50,6 +55,8 @@ class Users:
             attributes=attributes,
             attributes_cat=tensors.attributes_cat,
             group_ids=tensors.group_ids,
+            anchor_nodes=tensors.anchor_nodes,
+            anchor_status=tensors.anchor_status,
             user_ids=tensors.user_ids,
         )
 
@@ -73,5 +80,7 @@ class Users:
             attributes=self.attributes[indices],
             attributes_cat=self.attributes_cat[indices],
             group_ids=self.group_ids[indices],
+            anchor_nodes=self.anchor_nodes[indices],
+            anchor_status=self.anchor_status[indices],
             user_ids=self.user_ids[indices],
         )

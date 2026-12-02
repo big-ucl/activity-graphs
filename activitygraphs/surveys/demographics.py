@@ -32,6 +32,26 @@ DEMOGRAPHICS_SCHEMA = TensorSchema(
 )
 
 
+ANCHOR_KINDS = ("work", "study")
+"""The kinds of anchor, a place a person is tied to beyond home, in the column order of the anchor tensors."""
+
+WORK_STATUSES = ("fixed", "hybrid", "at_home", "no_fixed", "outside", "not_employed")
+STUDY_STATUSES = ("fixed", "no_fixed", "outside", "not_student")
+
+ANCHOR_STATUS_SCHEMA = TensorSchema(
+    "anchor_status",
+    (
+        ColumnSpec("work_status", ColumnKind.CATEGORICAL, WORK_STATUSES),
+        ColumnSpec("study_status", ColumnKind.CATEGORICAL, STUDY_STATUSES),
+    ),
+)
+"""Schema of the anchor statuses, one column per kind of ``ANCHOR_KINDS``.
+
+A status says whether the person has an anchor of that kind and where it is: ``fixed`` and ``hybrid`` have an anchor
+zone, the other statuses have none. ``outside`` is an anchor outside the zones of the study area.
+"""
+
+
 def vehicle_band(counts: pl.Expr) -> pl.Expr:
     """Return the band of ``VEHICLE_BANDS`` that holds each household vehicle count, null where the count is null."""
     top_count = len(VEHICLE_BANDS) - 1

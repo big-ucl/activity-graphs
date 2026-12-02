@@ -42,14 +42,14 @@ from activitygraphs.surveys.tts import (
     _read_census_jobs_2021,
     _read_census_population,
 )
-from activitygraphs.tensors.build import _build_group_ids, _build_home_nodes, _build_visit_labels
+from activitygraphs.tensors.build import TARGET_PURPOSES, _build_group_ids, _build_home_nodes, _build_visit_labels
 
 GTHA_ZONES = [1, 625, 1001, 5253]
 GTHA_ZONE_REGIONS = [1, 1, 2, 6]
 OUTSIDE_GTHA_ZONE = 6001
 OUTSIDE_GTHA_REGION = 11
 SPECIAL_ZONE_CODES = [0, 8888, 9998, 9999]
-IDENTIFIER_COLUMNS = {"user_id", "hh_id", "home_loc_id"}
+IDENTIFIER_COLUMNS = {"user_id", "hh_id", "home_loc_id", "work_loc_id", "study_loc_id"}
 
 
 def _square(index: int) -> Polygon:
@@ -97,6 +97,8 @@ def make_persons(rows: list[dict]) -> pl.DataFrame:
         "tran_pass": "N",
         "emp_stat": "F",
         "stu_stat": "O",
+        "gta06_emp": GTHA_ZONES[1],
+        "gta06_sch": 0,
     }
 
     return pl.DataFrame([defaults | row for row in rows])
@@ -238,6 +240,49 @@ class TestBuildUsers:
         assert users["can_drive"].to_list() == [True, False, None]
         assert users["has_transit_pass"].to_list() == [True, False, None]
 
+    def test_reads_the_anchor_status_and_zone_of_each_usual_place(self, boundaries_zones, locations_gdf):
+        persons = make_persons([
+            {"hp_num": 1, "gta06_emp": GTHA_ZONES[2]},
+            {"hp_num": 2, "emp_stat": "H", "gta06_emp": GTHA_ZONES[0]},
+            {"hp_num": 3, "gta06_emp": 8888},
+            {"hp_num": 4, "gta06_emp": 9998},
+            {"hp_num": 5, "emp_stat": "O", "gta06_emp": 0},
+            {"hp_num": 6, "gta06_emp": OUTSIDE_GTHA_ZONE},
+            {"hp_num": 7, "gta06_emp": 9999},
+            {"hp_num": 8, "emp_stat": "O", "gta06_emp": 0, "stu_stat": "S", "gta06_sch": GTHA_ZONES[3]},
+        ])
+        trips = make_trips([{"hp_num": person} for person in range(1, 9)], 2016)
+
+        users = self._build(boundaries_zones, locations_gdf, persons, make_households([{}]), trips)
+
+        assert users["work_status"].to_list() == [
+            "fixed",
+            "at_home",
+            "no_fixed",
+            "outside",
+            "not_employed",
+            "outside",
+            None,
+            "not_employed",
+        ]
+        assert users["work_loc_id"].to_list() == [str(GTHA_ZONES[2]), None, None, None, None, None, None, None]
+        assert users["study_status"].to_list() == ["not_student"] * 7 + ["fixed"]
+        assert users["study_loc_id"].to_list() == [None] * 7 + [str(GTHA_ZONES[3])]
+
+    def test_the_2022_workplace_type_marks_home_and_no_fixed_workplaces(self, boundaries_zones, locations_gdf):
+        persons = make_persons([
+            {"hp_num": 1, "gta06_emp": GTHA_ZONES[0], "workplace": 1},
+            {"hp_num": 2, "gta06_emp": 8888, "workplace": 3},
+            {"hp_num": 3, "gta06_emp": GTHA_ZONES[2], "workplace": 6},
+        ])
+        trips = make_trips([{"hp_num": person} for person in range(1, 4)], 2022)
+        tables = make_tables(boundaries_zones, trips, persons, make_households([{}]), survey_version=2022)
+
+        users = _build_tts_users(tables, locations_gdf, _build_tts_journeys(tables, locations_gdf))
+
+        assert users["work_status"].to_list() == ["at_home", "no_fixed", "fixed"]
+        assert users["work_loc_id"].to_list() == [None, None, str(GTHA_ZONES[2])]
+
     def test_counts_every_household_member_including_those_without_trips(self, boundaries_zones, locations_gdf):
         persons = make_persons([
             {"hp_num": 1},
@@ -328,7 +373,10 @@ class TestTTSSurveyViews:
         assert tts_survey.users_df["user_id"].to_list() == ["1", "2", "3"]
 
     def test_every_users_df_column_is_a_feature_or_an_identifier(self, tts_survey):
-        assert set(tts_survey.demographics_schema.names) | IDENTIFIER_COLUMNS == set(tts_survey.users_df.columns)
+        columns = (
+            set(tts_survey.demographics_schema.names) | set(tts_survey.anchor_status_schema.names) | IDENTIFIER_COLUMNS
+        )
+        assert columns == set(tts_survey.users_df.columns)
 
     def test_demographics_are_the_shared_schema(self, tts_survey):
         assert tts_survey.demographics_schema == DEMOGRAPHICS_SCHEMA
@@ -343,10 +391,13 @@ class TestTTSSurveyViews:
         """The nodes are in ``loc_id`` string order: zones 1, 1001, 5253, 625."""
         assert _build_home_nodes(tts_survey).tolist() == [0, 0, 3]
 
-    def test_visit_labels_mark_both_trip_ends(self, tts_survey):
+    def test_the_target_leaves_out_the_trips_to_work(self, tts_survey):
+        assert _build_visit_labels(tts_survey, TARGET_PURPOSES).sum() == 0
+
+    def test_visit_labels_mark_the_arrival_of_each_trip(self, tts_survey):
         labels = _build_visit_labels(tts_survey, list(Purpose))
 
-        assert labels.tolist() == [[1, 1, 0, 0], [1, 1, 0, 0], [0, 1, 0, 1]]
+        assert labels.tolist() == [[0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0]]
 
 
 UTM_17N = "EPSG:26917"

@@ -38,33 +38,47 @@ class NodeTower(torch.nn.Module):
 
 
 class UserTower(torch.nn.Module):
-    """Embeds each user from the user's attributes and the node embedding of the user's home.
+    """Embeds each user from the user's attributes and the node embeddings of the user's home and anchors.
 
     Args:
         network: Maps the user input, ``[num_users, in_dim]``, to the user embedding, ``[num_users, d]``, such as
             ``NodeMLP``.
         attributes: Encodes the user attributes. None leaves them out.
         use_home: Feed the node embedding of the user's home to ``network``.
+        anchor_status: Encodes the anchor statuses. None leaves out the anchor statuses and the anchor embeddings.
     """
 
-    def __init__(self, network: torch.nn.Module, attributes: SchemaEncoder | None, use_home: bool):
+    def __init__(
+        self,
+        network: torch.nn.Module,
+        attributes: SchemaEncoder | None,
+        use_home: bool,
+        anchor_status: SchemaEncoder | None,
+    ):
         super().__init__()
         self.network = network
         self.attributes = attributes
         self.use_home = use_home
+        self.anchor_status = anchor_status
 
-    def forward(self, batch: UserBatch, home_embedding: Tensor) -> Tensor:
+    def forward(self, batch: UserBatch, home_embedding: Tensor, anchor_embedding: Tensor) -> Tensor:
         """Return the embedding of every user of ``batch``, ``[num_users, d]``.
 
         Args:
             batch: The batch of users.
             home_embedding: Node embedding of each user's home, ``[num_users, d]``.
+            anchor_embedding: Node embedding of each user's anchor of each kind, 0 where the user has none,
+                ``[num_users, num_anchor_kinds, d]``.
         """
         user_inputs = []
         if self.attributes is not None:
             user_inputs.append(self.attributes(batch.attributes, batch.attributes_cat))
         if self.use_home:
             user_inputs.append(home_embedding)
+        if self.anchor_status is not None:
+            no_numeric = home_embedding.new_zeros((batch.num_users, 0))
+            user_inputs.append(self.anchor_status(no_numeric, batch.anchor_status))
+            user_inputs.append(anchor_embedding.flatten(start_dim=1))
 
         x = torch.cat(user_inputs, dim=-1)
         return self.network(x, None)
@@ -172,7 +186,8 @@ class TwoTowerScorer(Scorer):
 
         node_embedding = self.node_tower(locations)
         home_embedding = node_embedding[batch.home_node]
-        user_embedding = self.user_tower(batch, home_embedding)
+        anchor_embedding = node_embedding[batch.anchor_nodes.clamp(min=0)] * batch.has_anchor.unsqueeze(-1)
+        user_embedding = self.user_tower(batch, home_embedding, anchor_embedding)
 
         interaction = user_embedding @ node_embedding.T
 

@@ -185,6 +185,7 @@ def fit_transforms(
         "access": locations.access,
         **edge_values,
         "user_attributes": users.attributes[train_idx],
+        "anchor_status": users.anchor_status[train_idx],
         "distances": locations.distance_m[train_homes].unsqueeze(-1),
         "travel_times": locations.travel_times_min[train_home_node_idx],
     }

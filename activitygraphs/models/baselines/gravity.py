@@ -19,6 +19,7 @@ from activitygraphs.models.baselines.common import fit_smoothing_strength, non_h
 from activitygraphs.models.baselines.popularity import home_excluded_visit_rate, home_visit_counts
 from activitygraphs.models.scorers import FittedScorer
 from activitygraphs.schema import ColumnKind, TensorSchema
+from activitygraphs.surveys.demographics import ANCHOR_KINDS
 from activitygraphs.tensors.bundles import OPPORTUNITY_COLUMNS
 
 # A user's own home is at distance 0; clamping keeps its log-distance finite.
@@ -140,6 +141,75 @@ class GravityBaseline(FittedScorer):
     def forward(self, locations: Locations, batch: UserBatch) -> torch.Tensor:
         """Return the gravity logit of every node for every user, ``[num_users, num_nodes]``."""
         return self.pair_logits(_expand_node_indices(batch), _extract_home_distances(batch))
+
+
+class AnchorGravityBaseline(FittedScorer):
+    """``GravityBaseline`` with, for each kind of anchor, the node being the anchor and the detour through the node.
+
+    ``logit P(y = 1 | u, n) = alpha + logit(p_n) - beta_log * log(d / d0) - beta_lin * d / d0
+    + sum_k (gamma_k * a_kn - delta_log_k * log(1 + t_kn / d0) - delta_lin_k * t_kn / d0)``. ``d`` is the distance from
+    home, ``a_kn`` is 1 if ``n`` is the user's anchor of kind ``k``, and ``t_kn = d(home, n) + d(n, anchor) - d(home,
+    anchor)`` is the detour through ``n``. The anchor terms are 0 for a user with no anchor of kind ``k``. The
+    coefficients are fitted by maximum likelihood on every (user, non-home node) pair of at most ``max_users`` training
+    users, drawn at random.
+
+    Attributes:
+        popularity_logit: ``logit(p_n)``, ``[num_nodes]``.
+        d0: Distance scale in metres, the median distance from home of the sampled training visits.
+        coefficients: The fitted coefficients, in the order of ``_anchor_gravity_features``.
+    """
+
+    popularity_logit: torch.Tensor
+    d0: float
+    coefficients: torch.Tensor
+
+    def __init__(self, max_users: int = 10_000, max_iter: int = 200, seed: int = 0):
+        super().__init__()
+        self.max_users = max_users
+        self.max_iter = max_iter
+        self.seed = seed
+
+    def fit(self, train: Users, val: Users, locations: Locations) -> Self:
+        """Fit the coefficients on a random sample of the ``train`` users with full-batch LBFGS."""
+        self.popularity_logit = torch.logit(home_excluded_visit_rate(train.visited, train.home_node))
+
+        generator = torch.Generator().manual_seed(self.seed)
+        num_sampled = min(self.max_users, train.num_users)
+        sample_idx = torch.randperm(train.num_users, generator=generator)[:num_sampled].tolist()
+        sample = train.subset(sample_idx)
+
+        home_distance_m = locations.distance_m[sample.home_node].float()
+        has_anchor = sample.anchor_nodes >= 0
+        anchor_distance_m = locations.distance_m[sample.anchor_nodes.clamp(min=0)] * has_anchor.unsqueeze(-1)
+        is_home = F.one_hot(sample.home_node, locations.num_nodes).bool()
+        is_visit = (sample.visited > 0.5) & ~is_home
+
+        self.d0 = float(_clamp_distances(home_distance_m[is_visit]).median())
+        features = _anchor_gravity_features(
+            home_distance_m, anchor_distance_m, sample.anchor_nodes, has_anchor, self.d0
+        )
+        offset = self.popularity_logit[None, :].expand_as(home_distance_m)
+        self.coefficients = _fit_pair_logit(features, offset, sample.visited.float(), ~is_home, self.max_iter)
+
+        return self
+
+    def fitted_params(self) -> dict[str, float]:
+        """Return the fitted coefficients, named after ``_anchor_gravity_features``, and ``d0_m``."""
+        names = ["alpha", "beta_log", "beta_lin"]
+        for kind in ANCHOR_KINDS:
+            names += [f"gamma_{kind}", f"delta_log_{kind}", f"delta_lin_{kind}"]
+
+        params = dict(zip(names, self.coefficients.tolist(), strict=True))
+        return params | {"d0_m": self.d0}
+
+    def forward(self, locations: Locations, batch: UserBatch) -> torch.Tensor:
+        """Return the logit of every node for every user, ``[num_users, num_nodes]``."""
+        features = _anchor_gravity_features(
+            batch.home_distance_m.float(), batch.anchor_distance_m, batch.anchor_nodes, batch.has_anchor, self.d0
+        )
+        popularity = self.popularity_logit.to(features.device)
+
+        return popularity + features @ self.coefficients.to(features.device)
 
 
 class OpportunityGravityBaseline(FittedScorer):
@@ -673,6 +743,75 @@ def _fit_count_logit(
     def closure():
         optimizer.zero_grad()
         loss = _count_loss(offset + features @ coefficients, counts)
+        loss.backward()
+        return loss
+
+    optimizer.step(closure)
+
+    return coefficients.detach()
+
+
+def _anchor_gravity_features(
+    home_distance_m: torch.Tensor,
+    anchor_distance_m: torch.Tensor,
+    anchor_nodes: torch.Tensor,
+    has_anchor: torch.Tensor,
+    d0: float,
+) -> torch.Tensor:
+    """Return the features of ``AnchorGravityBaseline`` for every user and node.
+
+    The features are: 1, ``-log(d / d0)``, ``-d / d0``, then for each kind of anchor, the anchor indicator,
+    ``-log(1 + t / d0)`` and ``-t / d0``, with ``t`` the detour through the node.
+
+    Args:
+        home_distance_m: Distance in metres from home to each node, ``[num_users, num_nodes]``.
+        anchor_distance_m: Distance in metres from each anchor to each node, ``[num_users, num_anchor_kinds,
+            num_nodes]``.
+        anchor_nodes: Anchor node of each kind, -1 for none, ``[num_users, num_anchor_kinds]``.
+        has_anchor: Whether the user has an anchor of each kind, ``[num_users, num_anchor_kinds]``.
+        d0: Distance scale in metres.
+
+    Returns:
+        Features, ``[num_users, num_nodes, 3 + 3 * num_anchor_kinds]``.
+    """
+    relative_distance = _clamp_distances(home_distance_m) / d0
+    columns = [torch.ones_like(relative_distance), -relative_distance.log(), -relative_distance]
+
+    node_idx = torch.arange(home_distance_m.shape[1], device=home_distance_m.device)
+    home_anchor_m = home_distance_m.gather(1, anchor_nodes.clamp(min=0))
+    for kind in range(anchor_nodes.shape[1]):
+        mask = has_anchor[:, kind : kind + 1].to(home_distance_m.dtype)
+        is_anchor = (anchor_nodes[:, kind : kind + 1] == node_idx).to(home_distance_m.dtype) * mask
+        detour_m = home_distance_m + anchor_distance_m[:, kind].float() - home_anchor_m[:, kind : kind + 1]
+        relative_detour = detour_m.clamp(min=0.0) / d0
+        columns += [is_anchor, -torch.log1p(relative_detour) * mask, -relative_detour * mask]
+
+    return torch.stack(columns, dim=-1)
+
+
+def _fit_pair_logit(
+    features: torch.Tensor, offset: torch.Tensor, labels: torch.Tensor, mask: torch.Tensor, max_iter: int
+) -> torch.Tensor:
+    """Return the coefficients of the logit ``offset + features @ coefficients``, fitted with LBFGS.
+
+    Args:
+        features: Features of each user and node, ``[num_users, num_nodes, num_coefficients]``.
+        offset: Logit offset of each user and node, not fitted, ``[num_users, num_nodes]``.
+        labels: Visit labels of each user and node, ``[num_users, num_nodes]``.
+        mask: Whether each user and node enters the likelihood, ``[num_users, num_nodes]``.
+        max_iter: Largest number of LBFGS iterations.
+
+    Returns:
+        Fitted coefficients, ``[num_coefficients]``.
+    """
+    coefficients = torch.zeros(features.shape[-1], requires_grad=True)
+    optimizer = torch.optim.LBFGS([coefficients], lr=1.0, max_iter=max_iter, line_search_fn="strong_wolfe")
+    weights = mask.float()
+
+    def closure():
+        optimizer.zero_grad()
+        logits = offset + features @ coefficients
+        loss = F.binary_cross_entropy_with_logits(logits, labels, weight=weights, reduction="sum") / weights.sum()
         loss.backward()
         return loss
 

@@ -23,6 +23,9 @@ class UserRows(NamedTuple):
         attributes: Numeric user attributes, ``[num_numeric_attributes]``, or with a leading ``num_users`` collated.
         attributes_cat: Codes of the categorical user attributes, int64, ``[num_categorical_attributes]``, or with a
             leading ``num_users`` collated.
+        anchor_nodes: Anchor node of each kind, -1 for none, int64, ``[num_anchor_kinds]``, or with a leading
+            ``num_users`` collated.
+        anchor_status: Anchor status codes, int64, ``[num_anchor_status]``, or with a leading ``num_users`` collated.
     """
 
     user_idx: Tensor
@@ -30,6 +33,8 @@ class UserRows(NamedTuple):
     visited: Tensor
     attributes: Tensor
     attributes_cat: Tensor
+    anchor_nodes: Tensor
+    anchor_status: Tensor
 
 
 @dataclass(frozen=True)
@@ -52,6 +57,16 @@ class UserBatch:
             ``[num_users, num_nodes, num_travel_time_features]``.
         attributes: Numeric user attributes, ``[num_users, num_numeric_attributes]``.
         attributes_cat: Codes of the categorical user attributes, int64, ``[num_users, num_categorical_attributes]``.
+        anchor_nodes: Anchor node of each user for each kind of ``ANCHOR_KINDS``, -1 for none, int64,
+            ``[num_users, num_anchor_kinds]``.
+        anchor_status: Anchor status codes of each user, int64, ``[num_users, num_anchor_status]``.
+        has_anchor: Whether each user has an anchor of each kind, bool, ``[num_users, num_anchor_kinds]``.
+        anchor_distance: Distance from each anchor of the user to each node, as fed to the model, 0 where the user
+            has no anchor of that kind, ``[num_users, num_anchor_kinds, num_nodes]``.
+        anchor_distance_m: Distance in metres from each anchor of the user to each node, 0 where the user has no
+            anchor of that kind, ``[num_users, num_anchor_kinds, num_nodes]``.
+        anchor_travel_times: Travel times from each anchor of the user to each node, as fed to the model, 0 where the
+            user has no anchor of that kind, ``[num_users, num_anchor_kinds, num_nodes, num_travel_time_features]``.
     """
 
     user_idx: Tensor
@@ -66,6 +81,12 @@ class UserBatch:
     home_travel_times_min: Tensor
     attributes: Tensor
     attributes_cat: Tensor
+    anchor_nodes: Tensor
+    anchor_status: Tensor
+    has_anchor: Tensor
+    anchor_distance: Tensor
+    anchor_distance_m: Tensor
+    anchor_travel_times: Tensor
 
     @classmethod
     def join(cls, rows: UserRows, locations: Locations) -> "UserBatch":
@@ -78,6 +99,13 @@ class UserBatch:
         home_node = rows.home_node
         is_home = F.one_hot(home_node, locations.num_nodes).bool()
         home_distance = locations.distance[home_node].to(locations.x.dtype)
+
+        has_anchor = rows.anchor_nodes >= 0
+        anchor_node = rows.anchor_nodes.clamp(min=0)
+        anchor_mask = has_anchor.unsqueeze(-1)
+        anchor_distance = locations.distance[anchor_node].to(locations.x.dtype) * anchor_mask
+        anchor_distance_m = locations.distance_m[anchor_node] * anchor_mask
+        anchor_travel_times = locations.travel_times[anchor_node] * anchor_mask.unsqueeze(-1)
 
         return cls(
             user_idx=rows.user_idx,
@@ -92,6 +120,12 @@ class UserBatch:
             home_travel_times_min=locations.travel_times_min[home_node],
             attributes=rows.attributes,
             attributes_cat=rows.attributes_cat,
+            anchor_nodes=rows.anchor_nodes,
+            anchor_status=rows.anchor_status,
+            has_anchor=has_anchor,
+            anchor_distance=anchor_distance,
+            anchor_distance_m=anchor_distance_m,
+            anchor_travel_times=anchor_travel_times,
         )
 
     @property

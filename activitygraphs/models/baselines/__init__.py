@@ -8,6 +8,7 @@ from activitygraphs.models.baselines.frequency import (
     VisitFrequencyBaseline,
 )
 from activitygraphs.models.baselines.gravity import (
+    AnchorGravityBaseline,
     ConditionalGravityBaseline,
     DistanceDecayBaseline,
     GravityBaseline,
@@ -18,6 +19,7 @@ from activitygraphs.models.baselines.gravity import (
 )
 
 __all__ = [
+    "AnchorGravityBaseline",
     "UniformBaseline",
     "GlobalBaseline",
     "VisitFrequencyBaseline",

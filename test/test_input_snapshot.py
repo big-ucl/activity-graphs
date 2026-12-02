@@ -73,6 +73,7 @@ FLAGS = (
     "use_network_hops",
     "use_tt",
     "use_home_features",
+    "use_anchors",
 )
 SURVEYS = ("cmap", "no_demographics")
 HOME_PE = HomePEConfig(bins=8, max_hops=40)
@@ -169,6 +170,10 @@ def build_users(loc_ids: list[str]) -> pl.DataFrame:
     hh_income = rng.choice(INCOME_QUARTILES, NUM_HOUSEHOLDS)
     is_missing = rng.random(NUM_USERS) < 0.2
     employment = rng.choice(EMPLOYMENT_STATUSES, NUM_USERS)
+    has_work = rng.random(NUM_USERS) < 0.6
+    has_study = rng.random(NUM_USERS) < 0.2
+    work_zones = rng.choice(loc_ids, NUM_USERS)
+    study_zones = rng.choice(loc_ids, NUM_USERS)
 
     users = pl.DataFrame({
         "user_id": [f"u{k:02d}" for k in range(NUM_USERS)],
@@ -185,6 +190,10 @@ def build_users(loc_ids: list[str]) -> pl.DataFrame:
         "student_status": rng.choice(STUDENT_STATUSES, NUM_USERS),
         "can_drive": rng.random(NUM_USERS) < 0.7,
         "has_transit_pass": rng.random(NUM_USERS) < 0.3,
+        "work_loc_id": [zone if works else None for works, zone in zip(has_work, work_zones, strict=True)],
+        "study_loc_id": [zone if studies else None for studies, zone in zip(has_study, study_zones, strict=True)],
+        "work_status": np.where(has_work, "fixed", "not_employed"),
+        "study_status": np.where(has_study, "fixed", "not_student"),
     })
 
     return users.cast(USER_SCHEMA)
@@ -381,7 +390,13 @@ def test_each_graph_copy_carries_the_location_and_user_node_features_apart(tmp_p
     locations, users, schema = build_survey("cmap", tmp_path)
     batch = join_users(locations, users)
     features = InputFeatures(
-        use_home_pe=False, use_dist=False, use_demographics=False, use_rwpe=False, use_tt=False, use_home_features=False
+        use_home_pe=False,
+        use_dist=False,
+        use_demographics=False,
+        use_rwpe=False,
+        use_tt=False,
+        use_home_features=False,
+        use_anchors=False,
     )
     encoder = build_feature_encoder(features, locations, schema, HOME_PE)
     contiguity_edges = locations.edges[EdgeKind.CONTIGUITY]

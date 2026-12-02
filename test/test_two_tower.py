@@ -16,7 +16,8 @@ from activitygraphs.experiments.variants import Variant
 from activitygraphs.models.architectures import build_scorer
 from activitygraphs.models.features import InputFeatures
 from activitygraphs.models.two_tower import LocationBias, MLPBias, NodeBias, TwoTowerScorer
-from activitygraphs.schema import DatasetSchema, EdgeKind
+from activitygraphs.schema import DatasetSchema, EdgeKind, TensorSchema
+from activitygraphs.surveys.demographics import ANCHOR_KINDS
 from activitygraphs.tensors.build import USER_NODE_SCHEMA
 from activitygraphs.training.lightning_module import RankingModule
 from activitygraphs.training.losses import build_loss
@@ -64,6 +65,7 @@ def make_schema() -> DatasetSchema:
         },
         user_nodes=USER_NODE_SCHEMA,
         user_attributes=continuous_schema("user_attributes", NUM_ATTRIBUTES),
+        anchor_status=TensorSchema("anchor_status", ()),
         distances=continuous_schema("distances", 1),
         travel_times=continuous_schema("travel_times", NUM_TRAVEL_TIME_FEATURES),
         targets=continuous_schema("targets", 1),
@@ -137,7 +139,8 @@ class TestTwoTowerScorer:
         with torch.no_grad():
             out = scorer(locations, batch)
             node_embedding = scorer.node_tower(locations)
-            user_embedding = scorer.user_tower(batch, node_embedding[batch.home_node])
+            anchor_embedding = torch.zeros(batch.num_users, len(ANCHOR_KINDS), node_embedding.shape[-1])
+            user_embedding = scorer.user_tower(batch, node_embedding[batch.home_node], anchor_embedding)
 
         torch.testing.assert_close(out, user_embedding @ node_embedding.T)
 
@@ -145,10 +148,16 @@ class TestTwoTowerScorer:
         locations, _ = make_survey()
         schema = make_schema()
         bare_features = InputFeatures(
-            use_home_pe=False, use_dist=False, use_demographics=False, use_rwpe=False, use_access=False, use_tt=False
+            use_home_pe=False,
+            use_dist=False,
+            use_demographics=False,
+            use_rwpe=False,
+            use_access=False,
+            use_tt=False,
+            use_anchors=False,
         )
         bare = scorer_of(config, bare_features, locations)
-        full = scorer_of(config, InputFeatures(use_dist=True, use_home_pe=True), locations)
+        full = scorer_of(config, InputFeatures(use_dist=True, use_home_pe=True, use_anchors=False), locations)
         bare_node_width = bare.node_tower.node_encoder.out_dim
         full_node_width = full.node_tower.node_encoder.out_dim
 
@@ -299,7 +308,7 @@ class TestPairLocationFeatures:
 
     def test_project_the_location_features_through_a_layer_of_their_own(self, config):
         locations, users = make_survey()
-        features = InputFeatures(use_home_pe=False, use_dist=False, use_tt=False)
+        features = InputFeatures(use_home_pe=False, use_dist=False, use_tt=False, use_anchors=False)
         scorer = scorer_of(OmegaConf.merge(config, {"pair_location_features": True}), features, locations)
         batch = join_users(locations, users)
 

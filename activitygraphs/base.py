@@ -79,6 +79,16 @@ USER_SCHEMA = pl.Schema({
     "student_status": pl.String,
     "can_drive": pl.Boolean,
     "has_transit_pass": pl.Boolean,
+    "work_loc_id": pl.String,
+    "study_loc_id": pl.String,
+    "work_status": pl.String,
+    "study_status": pl.String,
+})
+
+ANCHOR_LOCATIONS_SCHEMA = pl.Schema({
+    "user_id": pl.String,
+    "kind": pl.String,
+    "loc_id": pl.String,
 })
 
 EDGE_LIST_SCHEMA = pl.Schema({

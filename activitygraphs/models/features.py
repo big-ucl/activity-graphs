@@ -13,10 +13,14 @@ from activitygraphs.datasets.batch import UserBatch
 from activitygraphs.datasets.locations import Locations
 from activitygraphs.models.schema_encoder import SchemaEncoder
 from activitygraphs.schema import DatasetSchema, EdgeKind, TensorSchema
+from activitygraphs.surveys.demographics import ANCHOR_KINDS
 from activitygraphs.tensors import EdgeTensors
 
 MATCHED_EDGE_BAND_M = 2500.0
 """Width in metres of the distance bands within which ``DistanceMatchedEdgeSource`` draws its random pairs."""
+
+DETOUR_SCALE_M = 10_000.0
+"""Distance in metres by which ``AnchorPairs`` divides the detour through each node."""
 
 
 @dataclass(frozen=True)
@@ -33,6 +37,8 @@ class InputFeatures:
         use_tt: Append the travel time and reachability by each mode from home to each node's features.
         use_home_features: Give the model the node-level features of each user's home: appended to each node's
             features, or fed to the user tower of the two-tower model.
+        use_anchors: Give the model each user's anchors (usual places of work and study): the anchor status of
+            each kind, and for each node its distance, detour and travel times from each anchor.
         use_contiguity_edges: Pass messages over the contiguity edges. Ignored for models without message passing.
             Other uses (RWPE, home-anchored PE, evaluation, ...) still read the contiguity edges.
         use_rail_edges: Pass messages over the rail edges. Ignored for models without message passing.
@@ -50,6 +56,7 @@ class InputFeatures:
     use_network_hops: bool = True
     use_tt: bool = True
     use_home_features: bool = True
+    use_anchors: bool = True
     use_contiguity_edges: bool = True
     use_rail_edges: bool = True
     use_rail_pairs: bool = True
@@ -257,6 +264,63 @@ class HomeTravelTimes(FeatureSource):
         return batch.home_travel_times
 
 
+class AnchorStatus(FeatureSource):
+    """Encodes the anchor statuses of each user, ``batch.anchor_status``, for every node of the user."""
+
+    def __init__(self, schema: TensorSchema):
+        super().__init__()
+        self.schema = schema
+        self.encoder = SchemaEncoder(schema)
+        self.out_dim = self.encoder.out_dim
+
+    def forward(self, locations: Locations, batch: UserBatch) -> Tensor:
+        """Return the encoded anchor statuses of each user at every node, ``[num_users, num_nodes, out_dim]``."""
+        no_numeric = batch.anchor_status.new_zeros((batch.num_users, 0), dtype=locations.x.dtype)
+        user_inputs = self.encoder(no_numeric, batch.anchor_status)
+        return user_inputs.unsqueeze(1).expand(-1, batch.num_nodes, -1)
+
+
+class AnchorPairs(FeatureSource):
+    """Encodes each node's relation to each anchor of the user, for each kind of anchor in turn.
+
+    For each kind, the columns are: whether the node is the anchor, the distance from the anchor as fed to the model,
+    the detour through the node, then the travel times from the anchor as fed to the model. The detour is
+    ``d(home, n) + d(n, anchor) - d(home, anchor)``, divided by ``DETOUR_SCALE_M``. Every column is 0 for a user with
+    no anchor of that kind.
+
+    Args:
+        num_kinds: Number of kinds of anchor.
+        travel_times_schema: The column schema of the travel times.
+    """
+
+    def __init__(self, num_kinds: int, travel_times_schema: TensorSchema):
+        super().__init__()
+        self.num_kinds = num_kinds
+        self.out_dim = num_kinds * (3 + travel_times_schema.width)
+
+    def forward(self, locations: Locations, batch: UserBatch) -> Tensor:
+        """Return the anchor columns of every node for every user, ``[num_users, num_nodes, out_dim]``."""
+        has_anchor = batch.has_anchor.unsqueeze(-1)
+        node_idx = torch.arange(batch.num_nodes, device=batch.anchor_nodes.device)
+        is_anchor = (batch.anchor_nodes.unsqueeze(-1) == node_idx) & has_anchor
+
+        home_anchor_m = batch.home_distance_m.gather(1, batch.anchor_nodes.clamp(min=0)).unsqueeze(-1)
+        detour_m = batch.home_distance_m.unsqueeze(1) + batch.anchor_distance_m - home_anchor_m
+        detour = detour_m * has_anchor / DETOUR_SCALE_M
+
+        dtype = locations.x.dtype
+        per_kind = torch.cat(
+            [
+                is_anchor.unsqueeze(-1).to(dtype),
+                batch.anchor_distance.unsqueeze(-1),
+                detour.unsqueeze(-1).to(dtype),
+                batch.anchor_travel_times,
+            ],
+            dim=-1,
+        )
+        return per_kind.permute(0, 2, 1, 3).reshape(batch.num_users, batch.num_nodes, self.out_dim)
+
+
 class FeatureEncoder(torch.nn.Module):
     """Encodes the model input: encodes the columns of every source, concatenated together in order.
 
@@ -389,8 +453,9 @@ def build_feature_encoder(
       3. node features of the user's home, the same columns as 1.,
       4. home-anchored PE, over the network hops when ``features.use_network_hops`` is set,
       5. demographics,
-      6. distance from home, and
-      7. travel times from home.
+      6. distance from home,
+      7. travel times from home, and
+      8. anchor statuses then the relation of each node to each anchor.
 
     Args:
         features: The input features to encode.
@@ -414,6 +479,9 @@ def build_feature_encoder(
         sources.append(HomeDistance(schema.distances))
     if features.use_tt:
         sources.append(HomeTravelTimes(schema.travel_times))
+    if features.use_anchors:
+        sources.append(AnchorStatus(schema.anchor_status))
+        sources.append(AnchorPairs(len(ANCHOR_KINDS), schema.travel_times))
 
     return FeatureEncoder(sources)
 

@@ -35,7 +35,7 @@ OUT_OF_REGION_TRACT = "17099000100"  # LaSalle county, outside the CMAP 7-county
 LAKE_TRACT = EXCLUDED_CENSUS_TRACTS[0]
 
 SENTINELS = [-1, 995, 996, 998, 999]
-IDENTIFIER_COLUMNS = {"user_id", "hh_id", "home_loc_id"}
+IDENTIFIER_COLUMNS = {"user_id", "hh_id", "home_loc_id", "work_loc_id", "study_loc_id"}
 
 
 def _square(index: int) -> Polygon:
@@ -94,6 +94,9 @@ def make_persons(rows: list[dict]) -> pl.DataFrame:
         "can_drive": 1,
         "transit_pass_0": 1,
         **{f"transit_pass_{option}": 0 for option in range(1, 6)},
+        "job_type": 1,
+        "work_tract_2020": IN_REGION_TRACTS[1],
+        "school_tract_2020": IN_REGION_TRACTS[0],
     }
 
     return pl.DataFrame([defaults | row for row in rows])
@@ -211,6 +214,35 @@ class TestBuildUsers:
         users = self._build(boundaries_ct, locations_gdf, make_persons([{}]), make_households([{}]))
 
         assert dict(users.schema) == dict(USER_SCHEMA)
+
+    def test_reads_the_anchor_status_and_tract_of_each_workplace_and_school(self, boundaries_ct, locations_gdf):
+        persons = make_persons([
+            {"person_id": 1, "job_type": 1},
+            {"person_id": 2, "job_type": 3},
+            {"person_id": 3, "job_type": 2},
+            {"person_id": 4, "job_type": 7},
+            {"person_id": 5, "job_type": 1, "work_tract_2020": OUT_OF_REGION_TRACT},
+            {"person_id": 6, "employment": 5},
+            {"person_id": 7, "job_type": 1, "work_tract_2020": "995"},
+            {"person_id": 8, "student": 0, "school_tract_2020": IN_REGION_TRACTS[2]},
+        ])
+
+        users = self._build(boundaries_ct, locations_gdf, persons, make_households([{}]))
+
+        assert users["work_status"].to_list() == [
+            "fixed",
+            "at_home",
+            "no_fixed",
+            "hybrid",
+            "outside",
+            "not_employed",
+            None,
+            "fixed",
+        ]
+        work_tract = IN_REGION_TRACTS[1]
+        assert users["work_loc_id"].to_list() == [work_tract, None, None, work_tract, None, None, None, work_tract]
+        assert users["study_status"].to_list() == ["not_student"] * 7 + ["fixed"]
+        assert users["study_loc_id"].to_list() == [None] * 7 + [IN_REGION_TRACTS[2]]
 
     def test_no_sentinel_survives_any_numeric_column(self, boundaries_ct, locations_gdf):
         # Every numeric column here is tensorised wholesale and StandardScaler-ed, so a stray 995
@@ -382,7 +414,12 @@ class TestCMAPSurveyViews:
     def test_every_users_df_column_is_a_feature_or_an_identifier(self, cmap_survey):
         # Fails the moment a column is added to _build_cmap_users without being classified, which is
         # the only way hh_id (or any other identifier) could reach the user attributes tensor.
-        assert set(cmap_survey.demographics_schema.names) | IDENTIFIER_COLUMNS == set(cmap_survey.users_df.columns)
+        columns = (
+            set(cmap_survey.demographics_schema.names)
+            | set(cmap_survey.anchor_status_schema.names)
+            | IDENTIFIER_COLUMNS
+        )
+        assert columns == set(cmap_survey.users_df.columns)
 
     def test_hh_id_never_reaches_the_user_attributes_tensor(self, cmap_survey):
         # hh_id lives on users_df for the grouped split; it is an identifier, not a feature.
@@ -413,10 +450,10 @@ class TestUserNodeTensors:
     def test_home_nodes_are_the_users_home_locations(self, cmap_survey):
         assert _build_home_nodes(cmap_survey).tolist() == [0, 0, 1]
 
-    def test_visit_labels_over_every_purpose_mark_both_trip_ends(self, cmap_survey):
+    def test_visit_labels_over_every_purpose_mark_the_arrival_of_each_trip(self, cmap_survey):
         labels = _build_visit_labels(cmap_survey, list(Purpose))
 
-        assert labels.tolist() == [[1, 1, 0]] * 3
+        assert labels.tolist() == [[0, 1, 0]] * 3
 
     def test_visit_labels_keep_only_the_given_purposes(self, cmap_survey):
         labels = _build_visit_labels(cmap_survey, [Purpose.WORK_MAIN])

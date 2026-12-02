@@ -12,6 +12,7 @@ import polars as pl
 
 from activitygraphs import utils
 from activitygraphs.base import (
+    ANCHOR_LOCATIONS_SCHEMA,
     CRS,
     LOCATIONS_SCHEMA,
     USER_JOURNEY_SCHEMA,
@@ -19,6 +20,7 @@ from activitygraphs.base import (
 )
 from activitygraphs.config import DataConfig
 from activitygraphs.schema import TensorSchema
+from activitygraphs.surveys.demographics import ANCHOR_KINDS
 from activitygraphs.utils import check_schema
 
 NA_LON, NA_LAT = 6.1709475192397605, 46.24348817355701
@@ -120,6 +122,19 @@ class SurveyData(ABC):
     def demographics_schema(self) -> TensorSchema:
         """Schema of the demographic columns in ``users_df``, in tensor column order; empty by default."""
         return TensorSchema("user_attributes", ())
+
+    @property
+    def anchor_status_schema(self) -> TensorSchema:
+        """Schema of the anchor status columns in ``users_df``, in tensor column order; empty by default."""
+        return TensorSchema("anchor_status", ())
+
+    @cached_property
+    def anchor_locations(self) -> pl.DataFrame:
+        """Each user's anchor locations, one row per (``user_id``, ``kind``, ``loc_id``); empty by default.
+
+        ``kind`` is one of ``ANCHOR_KINDS``. The anchors come from the person record, not from the diary.
+        """
+        return pl.DataFrame(schema=ANCHOR_LOCATIONS_SCHEMA)
 
     @cached_property
     def user_ids(self) -> pl.Series:
@@ -266,3 +281,17 @@ def build_special_locations() -> gpd.GeoDataFrame:
         geometry=gpd.points_from_xy([NA_LON], [NA_LAT]),
         crs=CRS,
     )
+
+
+def user_anchor_locations(users_df: pl.DataFrame) -> pl.DataFrame:
+    """Return each user's anchor locations, following ``ANCHOR_LOCATIONS_SCHEMA``, from the anchor columns of ``users_df``.
+
+    A user's anchor of a kind is the ``{kind}_loc_id`` column of ``users_df``. A null location means no anchor of that
+    kind.
+    """
+    anchors = []
+    for kind in ANCHOR_KINDS:
+        kind_anchors = users_df.select("user_id", kind=pl.lit(kind), loc_id=pl.col(f"{kind}_loc_id"))
+        anchors.append(kind_anchors.drop_nulls("loc_id"))
+
+    return check_schema(pl.concat(anchors), ANCHOR_LOCATIONS_SCHEMA)

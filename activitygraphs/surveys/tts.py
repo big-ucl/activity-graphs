@@ -26,8 +26,21 @@ from activitygraphs.base import (
 )
 from activitygraphs.config import TTSDataConfig
 from activitygraphs.schema import TensorSchema
-from activitygraphs.surveys.base import NA, DataFrameStore, SurveyData, SurveyLoader, build_special_locations
-from activitygraphs.surveys.demographics import DEMOGRAPHICS_SCHEMA, INCOME_QUARTILES, quantile_bands, vehicle_band
+from activitygraphs.surveys.base import (
+    NA,
+    DataFrameStore,
+    SurveyData,
+    SurveyLoader,
+    build_special_locations,
+    user_anchor_locations,
+)
+from activitygraphs.surveys.demographics import (
+    ANCHOR_STATUS_SCHEMA,
+    DEMOGRAPHICS_SCHEMA,
+    INCOME_QUARTILES,
+    quantile_bands,
+    vehicle_band,
+)
 from activitygraphs.surveys.statistics import AREA_COLUMN, JOBS_COLUMN, POPULATION_COLUMN, overlap_counts
 from activitygraphs.utils import add_lon_lat_from_centroid, check_schema, get_project_root, invert_mapping
 
@@ -114,6 +127,19 @@ AGE_BAND_MAP = {
 
 CHILD_AGE_RANGES = ["0-12", "13-17"]
 
+WORK_AT_HOME_CODES = ["H", "J"]
+NOT_EMPLOYED_CODE = "O"
+NOT_STUDENT_CODE = "O"
+
+NO_USUAL_PLACE_ZONE = "8888"
+EXTERNAL_ZONE = "9998"
+UNKNOWN_ZONES = ["0", "9999"]
+"""Codes of the zone of a person's usual place of work or school that hold no zone: no usual place, a place outside
+the zone system, and unknown or not applicable."""
+
+WORKPLACE_AT_HOME = 1
+WORKPLACE_NO_FIXED = 3
+
 EMPLOYMENT_MAP = invert_mapping({
     "full_time": ["F", "H"],
     "part_time": ["P", "J"],
@@ -170,6 +196,7 @@ class TTSVersionFormat:
         purpose_dtype: Dtype of the purpose codes.
         purpose_map: Map from the purpose codes to ``Purpose``.
         census_population: Format of the census profile CSV read for the zone population.
+        workplace_col: Column of the workplace type of each person, None in a version without it.
     """
 
     purpose_orig_col: str
@@ -177,11 +204,14 @@ class TTSVersionFormat:
     purpose_dtype: type[pl.DataType]
     purpose_map: dict
     census_population: CensusPopulationFormat
+    workplace_col: str | None
 
 
 VERSION_FORMATS = {
-    2016: TTSVersionFormat("purp_orig", "purp_dest", pl.String, PURPOSE_MAP_2016, CENSUS_2016_POPULATION),
-    2022: TTSVersionFormat("purp_orig2022", "purp_dest2022", pl.Int64, PURPOSE_MAP_2022, CENSUS_2021_POPULATION),
+    2016: TTSVersionFormat("purp_orig", "purp_dest", pl.String, PURPOSE_MAP_2016, CENSUS_2016_POPULATION, None),
+    2022: TTSVersionFormat(
+        "purp_orig2022", "purp_dest2022", pl.Int64, PURPOSE_MAP_2022, CENSUS_2021_POPULATION, "workplace"
+    ),
 }
 
 
@@ -234,6 +264,16 @@ class TTSSurvey(SurveyData, DataFrameStore):
     def demographics_schema(self) -> TensorSchema:
         """Schema of the demographic columns in ``users_df``, in tensor column order."""
         return DEMOGRAPHICS_SCHEMA
+
+    @property
+    def anchor_status_schema(self) -> TensorSchema:
+        """Schema of the anchor status columns in ``users_df``, in tensor column order."""
+        return ANCHOR_STATUS_SCHEMA
+
+    @cached_property
+    def anchor_locations(self) -> pl.DataFrame:
+        """Each user's anchor locations, one row per (``user_id``, ``kind``, ``loc_id``), from the person record."""
+        return user_anchor_locations(self.users_df)
 
     def _copy(self, filters: list[str] | None = None) -> Self:
         return type(self)(self._locations_gdf, self._user_journeys_df, self.users_df, filters)
@@ -607,7 +647,15 @@ def _build_tts_users(
         student_status=pl.col("stu_stat").replace_strict(STUDENT_MAP, default=None, return_dtype=pl.String),
         can_drive=pl.col("driver_lic").replace_strict(DRIVER_LICENCE_MAP, default=None, return_dtype=pl.Boolean),
         has_transit_pass=pl.col("tran_pass").replace_strict(TRANSIT_PASS_MAP, default=None, return_dtype=pl.Boolean),
+        work_status=_work_status(inputs.survey_version, locations_gdf),
+        study_status=_study_status(locations_gdf),
+        work_zone=_zone_to_loc_id("gta06_emp", locations_gdf),
+        study_zone=_zone_to_loc_id("gta06_sch", locations_gdf),
     )
+    persons_df = persons_df.with_columns(
+        work_loc_id=pl.when(pl.col("work_status") == "fixed").then(pl.col("work_zone")),
+        study_loc_id=pl.when(pl.col("study_status") == "fixed").then(pl.col("study_zone")),
+    ).drop("work_zone", "study_zone")
 
     journey_user_ids = user_journeys_df.filter((pl.col("dep_loc_id") != NA) | (pl.col("arr_loc_id") != NA))
     journey_user_ids = journey_user_ids.select("user_id").unique()
@@ -617,3 +665,60 @@ def _build_tts_users(
     users_df = users_df.sort("user_id")
 
     return check_schema(users_df, USER_SCHEMA)
+
+
+def _work_status(survey_version: int, locations_gdf: gpd.GeoDataFrame) -> pl.Expr:
+    """Return the status of the usual place of work of each person, one of ``WORK_STATUSES``, null where unknown.
+
+    A person coded as working at home, or with the workplace type "works exclusively from home" (TTS 2022), works at
+    home. The workplace of such a person is coded at the home, so it is never an anchor.
+    """
+    workplace_col = VERSION_FORMATS[survey_version].workplace_col
+    is_at_home = pl.col("emp_stat").is_in(WORK_AT_HOME_CODES)
+    is_no_fixed = pl.col("gta06_emp").cast(pl.String) == NO_USUAL_PLACE_ZONE
+    if workplace_col is not None:
+        is_at_home = is_at_home | (pl.col(workplace_col) == WORKPLACE_AT_HOME)
+        is_no_fixed = is_no_fixed | (pl.col(workplace_col) == WORKPLACE_NO_FIXED)
+
+    return (
+        pl
+        .when(pl.col("emp_stat") == NOT_EMPLOYED_CODE)
+        .then(pl.lit("not_employed"))
+        .when(is_at_home)
+        .then(pl.lit("at_home"))
+        .otherwise(_place_status("gta06_emp", is_no_fixed, locations_gdf))
+    )
+
+
+def _study_status(locations_gdf: gpd.GeoDataFrame) -> pl.Expr:
+    """Return the status of the usual place of school of each person, one of ``STUDY_STATUSES``, null where unknown."""
+    is_no_fixed = pl.col("gta06_sch").cast(pl.String) == NO_USUAL_PLACE_ZONE
+
+    return (
+        pl
+        .when(pl.col("stu_stat") == NOT_STUDENT_CODE)
+        .then(pl.lit("not_student"))
+        .otherwise(_place_status("gta06_sch", is_no_fixed, locations_gdf))
+    )
+
+
+def _place_status(zone_col: str, is_no_fixed: pl.Expr, locations_gdf: gpd.GeoDataFrame) -> pl.Expr:
+    """Return the status of the usual place in ``zone_col``: ``no_fixed``, ``outside`` or ``fixed``, null where unknown.
+
+    A zone outside the zones of ``locations_gdf`` is ``outside``.
+    """
+    zone = pl.col(zone_col).cast(pl.String)
+    is_known_zone = _zone_to_loc_id(zone_col, locations_gdf) != NA
+
+    return (
+        pl
+        .when(is_no_fixed)
+        .then(pl.lit("no_fixed"))
+        .when(zone.is_in(UNKNOWN_ZONES) | zone.is_null())
+        .then(pl.lit(None, dtype=pl.String))
+        .when(zone == EXTERNAL_ZONE)
+        .then(pl.lit("outside"))
+        .when(is_known_zone)
+        .then(pl.lit("fixed"))
+        .otherwise(pl.lit("outside"))
+    )

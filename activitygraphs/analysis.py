@@ -934,6 +934,52 @@ def within_band_auc(
     )
 
 
+def per_user_log_score(per_user_results: pl.DataFrame, score_vectors: pl.DataFrame) -> pl.DataFrame:
+    """Each user's mean log-probability of a visited node, under the softmax of the scores over the non-home nodes.
+
+    The log-score of a positive is ``log softmax(s)_n`` over every node but the user's home. A user's log-score is the
+    mean over the user's positives. It is the negative of the multinomial loss of that user, so a higher log-score is
+    better. It reads the score vectors as logits.
+
+    Args:
+        per_user_results: Per-user results frame from ``read_report_run``.
+        score_vectors: Per-user score vectors from ``read_score_vectors``.
+
+    Returns:
+        Frame of ``name, stage, seed, user_idx, log_score``, one row per model, seed and user with a positive.
+    """
+    per_user = per_user_results.filter(pl.col("stage") == PER_USER_STAGE)
+    rows = []
+
+    for name, seed in score_vectors.select("name", "seed").unique().sort("name", "seed").iter_rows():
+        model_rows = _model_seed_rows(per_user, name, seed).join(
+            _model_seed_rows(score_vectors, name, seed).select("user_idx", "scores"), on="user_idx"
+        )
+        positives = model_rows[PER_POSITIVE_NODE_COLUMN].to_list()
+        home_nodes = model_rows[HOME_NODE_COLUMN].to_numpy()
+        log_scores = np.empty(model_rows.height)
+
+        for start in range(0, model_rows.height, USER_CHUNK):
+            chunk = slice(start, start + USER_CHUNK)
+            scores = torch.tensor(model_rows["scores"][chunk].to_list(), dtype=torch.float64)
+            is_home = torch.nn.functional.one_hot(torch.from_numpy(home_nodes[chunk]), scores.shape[1]).bool()
+            log_probs = scores.masked_fill(is_home, float("-inf")).log_softmax(dim=1).numpy()
+            for row, user_positives in enumerate(positives[chunk]):
+                log_scores[start + row] = log_probs[row, list(user_positives)].mean()
+
+        rows.append(
+            pl.DataFrame({
+                "name": pl.Series([name] * model_rows.height, dtype=pl.String),
+                "stage": pl.Series([PER_USER_STAGE] * model_rows.height, dtype=pl.String),
+                "seed": pl.Series([seed] * model_rows.height, dtype=pl.Int64),
+                "user_idx": model_rows["user_idx"],
+                "log_score": log_scores,
+            })
+        )
+
+    return pl.concat(rows)
+
+
 def paired_within_band_auc(
     band_auc: pl.DataFrame,
     reference_model: str,
@@ -1375,6 +1421,15 @@ def print_report(
 
             print(f"\n-- paired AUC within each positive's distance band, vs {reference} --")
             print(paired_within_band_auc(band_auc, reference))
+
+            log_scores = per_user_log_score(per_user, scores)
+            print(
+                "\n-- per-user log-score (mean log-probability of a visit over the non-home nodes), avg over seeds --"
+            )
+            print(per_user_metric_summary(log_scores, "log_score"))
+
+            print(f"\n-- paired per-user log-score, vs {reference} --")
+            print(paired_comparison(log_scores, reference, "log_score"))
 
             if has_popularity_model:
                 print("\n-- model health checks --")

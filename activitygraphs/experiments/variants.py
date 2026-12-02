@@ -22,6 +22,7 @@ FEATURE_SUFFIXES = {
     "use_network_hops": "nonet",
     "use_tt": "nott",
     "use_home_features": "nohome",
+    "use_anchors": "noanc",
     "use_contiguity_edges": "nocontig",
     "use_rail_edges": "norail",
     "use_rail_pairs": "randrail",

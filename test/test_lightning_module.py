@@ -13,6 +13,7 @@ from activitygraphs.datasets import Locations, UserBatch, UserRows
 from activitygraphs.models.features import HomeAnchoredPE, RandomWalkPE
 from activitygraphs.models.networks import NodeMLP
 from activitygraphs.models.scorers import NodeScorer
+from activitygraphs.surveys.demographics import ANCHOR_KINDS
 from activitygraphs.training.lightning_module import RankingModule
 from activitygraphs.training.losses import _build_bce_loss
 from activitygraphs.training.metrics import _per_user_pair_accuracy
@@ -86,6 +87,8 @@ def make_batch(
         visited=visited,
         attributes=torch.rand(num_graphs, NUM_DEMO_FEATURES, generator=rng),
         attributes_cat=torch.zeros(num_graphs, 0, dtype=torch.long),
+        anchor_nodes=torch.full((num_graphs, len(ANCHOR_KINDS)), -1, dtype=torch.long),
+        anchor_status=torch.zeros(num_graphs, 0, dtype=torch.long),
     )
 
     return UserBatch.join(rows, chain_locations(num_nodes))
@@ -814,6 +817,8 @@ class TestHomePositionalEncoding:
             visited=torch.zeros(1, 8),
             attributes=torch.zeros(1, NUM_DEMO_FEATURES),
             attributes_cat=torch.zeros(1, 0, dtype=torch.long),
+            anchor_nodes=torch.full((1, len(ANCHOR_KINDS)), -1, dtype=torch.long),
+            anchor_status=torch.zeros(1, 0, dtype=torch.long),
         )
         batch = UserBatch.join(rows, locations)
         edge_pe = HomeAnchoredPE(8, HOME_PE_MAX_HOPS, network_hops=False)(locations, batch)[0]

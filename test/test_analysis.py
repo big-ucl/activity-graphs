@@ -37,6 +37,7 @@ from activitygraphs.analysis import (
     paired_comparison_by_k,
     paired_distance_band_recall,
     paired_within_band_auc,
+    per_user_log_score,
     per_user_metric_summary,
     read_run,
     read_score_vectors,
@@ -960,3 +961,25 @@ class TestHomeZones:
         row = home_zone_summary(home_node, num_nodes=3, occupancy_thresholds=[5]).to_dicts()[0]
         assert set(row) & {"share_users_ge_5"} == {"share_users_ge_5"}
         assert row["share_users_ge_5"] == 1.0
+
+
+class TestPerUserLogScore:
+    def test_is_the_mean_log_softmax_of_the_positives_over_the_non_home_nodes(self):
+        per_user = pl.DataFrame({
+            "name": ["M", "M"],
+            "stage": ["test_user", "test_user"],
+            "seed": [42, 42],
+            "user_idx": [0, 1],
+            "home_node": [2, 0],
+            "pos_node": [[1], [1, 2]],
+        })
+        scores = pl.DataFrame({
+            "name": ["M", "M"],
+            "seed": [42, 42],
+            "user_idx": [0, 1],
+            "scores": [[0.0, math.log(2.0), 5.0], [9.0, 0.0, 0.0]],
+        })
+
+        log_scores = per_user_log_score(per_user, scores).sort("user_idx")["log_score"].to_list()
+
+        assert log_scores == pytest.approx([math.log(2 / 3), math.log(1 / 2)])
