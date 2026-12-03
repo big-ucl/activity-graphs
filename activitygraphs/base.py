@@ -110,3 +110,9 @@ PER_USER_STAGE = "test_user"
 SCORE_VECTOR_STAGE = "test_scores"
 HOME_DISTANCE_STAGE = "test_distances"
 FITTED_PARAM_STAGE = "fitted_params"
+
+HOUSEHOLD_COLUMN = "group_id"
+"""Per-user results column holding the household group id of each test user."""
+
+HOUSEHOLD_VISITS_SUFFIX = "hhvis"
+"""Name suffix of a variant given the visits of the earlier members of each user's household."""

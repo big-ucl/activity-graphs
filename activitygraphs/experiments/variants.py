@@ -8,7 +8,8 @@ from typing import cast
 
 from omegaconf import DictConfig, OmegaConf
 
-from activitygraphs.config import ModelConfig, TwoTowerConfig, VariantConfig
+from activitygraphs.base import HOUSEHOLD_VISITS_SUFFIX
+from activitygraphs.config import LogitConfig, ModelConfig, TwoTowerConfig, VariantConfig
 from activitygraphs.models.features import InputFeatures
 
 BIAS_SUFFIXES = {"embedding_mlp": "mlpbias", "feature_mlp": "featbias", "node": "nodebias"}
@@ -24,6 +25,7 @@ FEATURE_SUFFIXES = {
     "use_home_features": "nohome",
     "use_anchors": "noanc",
     "use_household": "nohh",
+    "use_household_visits": HOUSEHOLD_VISITS_SUFFIX,
     "use_contiguity_edges": "nocontig",
     "use_rail_edges": "norail",
     "use_rail_pairs": "randrail",
@@ -182,5 +184,19 @@ def _two_tower_suffixes(model: ModelConfig) -> list[str]:
     return suffixes
 
 
-OPTION_SUFFIXES: dict[str, Callable[[ModelConfig], list[str]]] = {"two_tower": _two_tower_suffixes}
+def _logit_suffixes(model: ModelConfig) -> list[str]:
+    """Return the suffixes of the logit options that differ from their value in ``conf/model/logit.yaml``."""
+    logit = cast(LogitConfig, model)
+    suffixes: list[str] = []
+
+    if logit.specification != "full":
+        suffixes.append(logit.specification)
+
+    return suffixes
+
+
+OPTION_SUFFIXES: dict[str, Callable[[ModelConfig], list[str]]] = {
+    "two_tower": _two_tower_suffixes,
+    "logit": _logit_suffixes,
+}
 """The function returning the option suffixes of each architecture, keyed by ``architecture``, in name order."""

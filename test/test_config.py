@@ -13,8 +13,8 @@ from activitygraphs.config import (
     GATConfig,
     GPSConfig,
     HomeZoneMFConfig,
+    LogitConfig,
     MLPConfig,
-    ModelConfig,
     ResMLPConfig,
     THATSDataConfig,
     TPGDataConfig,
@@ -38,7 +38,7 @@ MODEL_CONFIGS = {
     "gat": GATConfig,
     "gps": GPSConfig,
     "home_zone_mf": HomeZoneMFConfig,
-    "logit": ModelConfig,
+    "logit": LogitConfig,
     "two_tower": TwoTowerConfig,
 }
 # Typed by the per-option dataclasses above rather than by the base classes ``Config`` declares.

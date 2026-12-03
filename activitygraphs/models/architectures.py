@@ -11,6 +11,7 @@ from activitygraphs.config import (
     GPSConfig,
     HomePEConfig,
     HomeZoneMFConfig,
+    LogitConfig,
     MLPConfig,
     ModelConfig,
     ResMLPConfig,
@@ -27,6 +28,7 @@ from activitygraphs.models.features import (
     HomeAnchoredPE,
     HomeDistance,
     HomeTravelTimes,
+    HouseholdVisits,
     InputFeatures,
     LocationFeatures,
     ProjectedLocationFeatures,
@@ -39,7 +41,7 @@ from activitygraphs.models.networks import GAT, GraphTransformer, NodeMLP, ResML
 from activitygraphs.models.schema_encoder import SchemaEncoder
 from activitygraphs.models.scorers import EncodedScorer, GraphScorer, NodeScorer, Scorer
 from activitygraphs.models.two_tower import LocationBias, MLPBias, NodeBias, NodeTower, TwoTowerScorer, UserTower
-from activitygraphs.schema import DatasetSchema
+from activitygraphs.schema import DatasetSchema, TensorSchema
 from activitygraphs.surveys.demographics import HOUSEHOLD_ANCHOR_KINDS, OWN_ANCHOR_KINDS
 from activitygraphs.tensors.bundles import OPPORTUNITY_COLUMNS
 
@@ -74,6 +76,11 @@ LOGIT_UNREAD_FLAGS = frozenset({
     "use_rail_pairs",
 })
 """The ``InputFeatures`` flags that the destination choice logit does not read."""
+
+SIMPLE_LOGIT_UNREAD_FLAGS = LOGIT_UNREAD_FLAGS | {"use_access"}
+"""The ``InputFeatures`` flags that the ``simple`` specification of the destination choice logit does not read."""
+
+LOGIT_SPECIFICATIONS = ("full", "simple")
 
 NORMS: dict[str, Callable[[int], torch.nn.Module]] = {
     "layer_norm": torch.nn.LayerNorm,
@@ -244,21 +251,50 @@ def _build_logit(
     schema: DatasetSchema,
     home_pe_cfg: HomePEConfig,
 ) -> DestinationLogit:
-    """Instantiate a ``DestinationLogit`` for the input ``features``.
+    """Instantiate a ``DestinationLogit`` of the specification ``config.specification`` for the input ``features``.
 
-    The terms of each (user, node) pair are the location features, the accessibility features (``use_access``), the
-    Tanner terms of the distance from home (``use_dist``), the travel times from home (``use_tt``) and the relation of
-    the node to each anchor (``use_anchors``) and to each anchor of the other members of the household
-    (``use_household``). The user attributes (``use_demographics``) and the household composition (``use_household``)
-    enter as main effects and crossed with every term.
+    The ``full`` specification crosses every term with every user attribute and the household composition
+    (``use_household``). Its terms are the location features, the accessibility features (``use_access``), the Tanner
+    terms of the distance from home (``use_dist``), the travel times from home (``use_tt``), the relation of the node
+    to each anchor (``use_anchors``) and to each anchor of the other members of the household (``use_household``), and
+    the visits of the earlier members of the household (``use_household_visits``).
+
+    The ``simple`` specification crosses the Tanner terms of the distance from home with the user attributes of
+    ``config.distance_attributes`` and the household composition alone. Its other terms are the travel times from home
+    (``use_tt``), the relation of the node to each anchor (``use_anchors``) and to each anchor of the other members of
+    the household (``use_household``), and the visits of the earlier members of the household
+    (``use_household_visits``), each with one coefficient for every user.
+
+    In both, the user attributes (``use_demographics``) and the household composition also enter as main effects.
 
     Raises:
-        ValueError: If a flag of ``LOGIT_UNREAD_FLAGS`` differs from its default.
+        ValueError: If ``config.specification`` is not one of ``LOGIT_SPECIFICATIONS``, if a flag the specification
+            does not read differs from its default, or if the ``simple`` specification has ``use_dist`` off.
+        KeyError: If a name of ``config.distance_attributes`` is not a column of the user attributes.
     """
-    unread_departures = sorted(LOGIT_UNREAD_FLAGS.intersection(features.departures))
-    if unread_departures:
-        raise ValueError(f"The logit does not read {unread_departures}, so they must keep their defaults")
+    logit = cast(LogitConfig, config)
+    if logit.specification not in LOGIT_SPECIFICATIONS:
+        raise ValueError(f"The logit specification is one of {LOGIT_SPECIFICATIONS}, got {logit.specification!r}")
 
+    unread_flags = LOGIT_UNREAD_FLAGS if logit.specification == "full" else SIMPLE_LOGIT_UNREAD_FLAGS
+    unread_departures = sorted(unread_flags.intersection(features.departures))
+    if unread_departures:
+        raise ValueError(
+            f"The {logit.specification} logit does not read {unread_departures}, so they must keep their defaults"
+        )
+
+    size = CompositeSize(len(OPPORTUNITY_COLUMNS))
+    household = schema.household if features.use_household else None
+    if logit.specification == "full":
+        return _build_full_logit(features, schema, household, size)
+
+    return _build_simple_logit(logit.distance_attributes, features, schema, household, size)
+
+
+def _build_full_logit(
+    features: InputFeatures, schema: DatasetSchema, household: TensorSchema | None, size: CompositeSize
+) -> DestinationLogit:
+    """Instantiate the ``full`` ``DestinationLogit``, whose user attributes are crossed with every term."""
     sources: list[FeatureSource] = [LocationFeatures(schema.locations)]
     if features.use_access:
         sources.append(AccessFeatures(schema.access))
@@ -266,17 +302,55 @@ def _build_logit(
         sources.append(TannerDistance())
     if features.use_tt:
         sources.append(HomeTravelTimes(schema.travel_times))
+    sources += _relation_sources(features, schema)
+
+    terms = FeatureEncoder(sources)
+    attribute_schema = schema.user_attributes
+    attributes = AttributeDummies(attribute_schema, attribute_schema.names) if features.use_demographics else None
+
+    return DestinationLogit(terms, None, attributes, household, size)
+
+
+def _build_simple_logit(
+    distance_attributes: list[str],
+    features: InputFeatures,
+    schema: DatasetSchema,
+    household: TensorSchema | None,
+    size: CompositeSize,
+) -> DestinationLogit:
+    """Instantiate the ``simple`` ``DestinationLogit``, crossing the ``distance_attributes`` with the distance terms.
+
+    Raises:
+        ValueError: If ``features.use_dist`` is off.
+        KeyError: If a name of ``distance_attributes`` is not a column of the user attributes.
+    """
+    if not features.use_dist:
+        raise ValueError("The simple logit crosses the user attributes with the distance terms, so it needs use_dist")
+
+    terms = FeatureEncoder([TannerDistance()])
+
+    common_sources: list[FeatureSource] = []
+    if features.use_tt:
+        common_sources.append(HomeTravelTimes(schema.travel_times))
+    common_sources += _relation_sources(features, schema)
+    common_terms = FeatureEncoder(common_sources) if common_sources else None
+
+    attributes = AttributeDummies(schema.user_attributes, distance_attributes) if features.use_demographics else None
+
+    return DestinationLogit(terms, common_terms, attributes, household, size)
+
+
+def _relation_sources(features: InputFeatures, schema: DatasetSchema) -> list[FeatureSource]:
+    """Return the logit terms of the anchors, of the household anchors and of the earlier members' visits."""
+    sources: list[FeatureSource] = []
     if features.use_anchors:
         sources.append(AnchorPairs(OWN_ANCHOR_KINDS, schema.travel_times))
     if features.use_household:
         sources.append(AnchorPairs(HOUSEHOLD_ANCHOR_KINDS, schema.travel_times))
+    if features.use_household_visits:
+        sources.append(HouseholdVisits())
 
-    terms = FeatureEncoder(sources)
-    attributes = AttributeDummies(schema.user_attributes) if features.use_demographics else None
-    household = schema.household if features.use_household else None
-    size = CompositeSize(len(OPPORTUNITY_COLUMNS))
-
-    return DestinationLogit(terms, attributes, household, size)
+    return sources
 
 
 def _build_two_tower_scorer(
@@ -296,7 +370,8 @@ def _build_two_tower_scorer(
       household composition and the node embedding of each anchor of the other members (``use_household``).
     - Pairwise block: home-anchored PE (``use_home_pe``, over the network hops with ``use_network_hops``),
       distance from home (``use_dist``), travel times from home (``use_tt``), the relation of each node to each
-      anchor (``use_anchors``) and to each anchor of the other members (``use_household``).
+      anchor (``use_anchors``) and to each anchor of the other members (``use_household``), and the visits of the
+      earlier members of the household (``use_household_visits``).
 
     Raises:
         ValueError: If ``config.bias`` is not one of ``TWO_TOWER_BIASES``, or if both ``features.use_demographics``
@@ -349,6 +424,8 @@ def _build_two_tower_scorer(
         pair_sources.append(AnchorPairs(OWN_ANCHOR_KINDS, schema.travel_times))
     if features.use_household:
         pair_sources.append(AnchorPairs(HOUSEHOLD_ANCHOR_KINDS, schema.travel_times))
+    if features.use_household_visits:
+        pair_sources.append(HouseholdVisits())
 
     pair_encoder = FeatureEncoder(pair_sources) if pair_sources else None
     pair_in_channels = 2 * embedding_dim + (0 if pair_encoder is None else pair_encoder.out_dim)

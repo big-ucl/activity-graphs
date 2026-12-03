@@ -95,7 +95,7 @@ def _():
 def _(locations, torch, users):
     from activitygraphs.datasets import UserBatch, UserDataset
 
-    _first_users = UserDataset(users, list(range(64)))
+    _first_users = UserDataset(users, list(range(64)), random_member_order=False)
     _rows = next(iter(torch.utils.data.DataLoader(_first_users, batch_size=64)))
     batch = UserBatch.join(_rows, locations)
     batch

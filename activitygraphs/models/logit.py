@@ -1,4 +1,6 @@
-"""The destination choice logit: a utility linear in its coefficients, each term crossed with every user attribute."""
+"""The destination choice logit: a utility linear in its coefficients, with terms crossed with the user attributes."""
+
+from collections.abc import Sequence
 
 import torch
 import torch.nn.functional as F
@@ -30,22 +32,33 @@ class TannerDistance(FeatureSource):
 
 
 class AttributeDummies(torch.nn.Module):
-    """Encodes the user attributes as a logit reads them: the numeric attributes, then one dummy per category.
+    """Encodes the user attributes of ``names`` as a logit reads them: the numeric ones, then one dummy per category.
 
     Each categorical attribute gets a dummy for every code but its last, which is the reference. Code 0, a missing
-    answer, has a dummy of its own.
+    answer, has a dummy of its own. The attributes keep their order in ``schema``.
 
     Args:
         schema: Schema of the user attributes.
+        names: Names of the attributes to encode, each a column of ``schema``.
 
     Attributes:
         out_dim: Width of the encoding.
+
+    Raises:
+        KeyError: If a name of ``names`` is not a column of ``schema``.
     """
 
-    def __init__(self, schema: TensorSchema):
+    def __init__(self, schema: TensorSchema, names: Sequence[str]):
         super().__init__()
-        self.cardinalities = [spec.cardinality for spec in schema.categorical.columns]
-        self.out_dim = schema.numeric.width + sum(cardinality - 1 for cardinality in self.cardinalities)
+        unknown_names = sorted(set(names) - set(schema.names))
+        if unknown_names:
+            raise KeyError(f"The user attributes have no column {unknown_names}; their columns are {schema.names}.")
+
+        categorical_columns = schema.categorical.columns
+        self.numeric_idx = [idx for idx, name in enumerate(schema.numeric.names) if name in names]
+        self.categorical_idx = [idx for idx, column in enumerate(categorical_columns) if column.name in names]
+        self.cardinalities = [categorical_columns[idx].cardinality for idx in self.categorical_idx]
+        self.out_dim = len(self.numeric_idx) + sum(cardinality - 1 for cardinality in self.cardinalities)
 
     def forward(self, x_num: Tensor, x_cat: Tensor) -> Tensor:
         """Return the encoded attributes of each user, ``[num_users, out_dim]``.
@@ -54,8 +67,8 @@ class AttributeDummies(torch.nn.Module):
             x_num: Numeric attributes, ``[num_users, n_numeric]``.
             x_cat: Codes of the categorical attributes, int64, ``[num_users, n_categorical]``.
         """
-        encoded = [x_num]
-        for column, cardinality in enumerate(self.cardinalities):
+        encoded = [x_num[:, self.numeric_idx]]
+        for column, cardinality in zip(self.categorical_idx, self.cardinalities, strict=True):
             one_hot = F.one_hot(x_cat[:, column], cardinality)[:, :-1]
             encoded.append(one_hot.to(x_num.dtype))
 
@@ -93,14 +106,15 @@ class DestinationLogit(Scorer):
     """Destination choice logit over the nodes of each user, trained by ``RankingModule``.
 
     The utility of node ``n`` for user ``u`` is
-    ``a + alpha . z_u + (beta + Gamma^T z_u) . f_un + phi * log_size_n``. ``f_un`` holds the terms of the node and of
-    the pair, ``z_u`` the user attributes then the household composition, and ``log_size_n`` the composite size of the
-    node. Every coefficient starts
-    at zero but ``phi``, which starts at 1. The constant ``a`` and the main effects ``alpha`` of the attributes take
-    the same value at every node of a user, so they matter to the BCE alone.
+    ``a + alpha . z_u + (beta + Gamma^T z_u) . f_un + delta . h_un + phi * log_size_n``. ``f_un`` holds the terms of
+    the node and of the pair crossed with ``z_u``, the user attributes then the household composition. ``h_un`` holds
+    the terms whose coefficient is the same for every user. ``log_size_n`` is the composite size of the node. Every
+    coefficient starts at zero but ``phi``, which starts at 1. The constant ``a`` and the main effects ``alpha`` of the
+    attributes take the same value at every node of a user, so they matter to the BCE alone.
 
     Args:
         terms: Encodes the terms ``f_un`` of every (user, node) pair.
+        common_terms: Encodes the terms ``h_un`` of every (user, node) pair. None leaves out ``h_un``.
         attributes: Encodes the user attributes of ``z_u``. None leaves them out of ``z_u``.
         household: The schema of the household composition of ``z_u``, read as fed to the model. None leaves it out of
             ``z_u``.
@@ -109,6 +123,7 @@ class DestinationLogit(Scorer):
     Attributes:
         intercept: ``a``.
         term_coefs: ``beta``, ``[num_terms]``.
+        common_term_coefs: ``delta``, ``[num_common_terms]``. None without ``common_terms``.
         size_scale: ``phi``.
         attribute_coefs: ``alpha``, ``[num_attributes]``. None when ``z_u`` is empty.
         interaction_coefs: ``Gamma``, ``[num_attributes, num_terms]``. None when ``z_u`` is empty.
@@ -117,12 +132,14 @@ class DestinationLogit(Scorer):
     def __init__(
         self,
         terms: FeatureEncoder,
+        common_terms: FeatureEncoder | None,
         attributes: AttributeDummies | None,
         household: TensorSchema | None,
         size: CompositeSize,
     ):
         super().__init__()
         self.terms = terms
+        self.common_terms = common_terms
         self.attributes = attributes
         self.use_household = household is not None
         self.size = size
@@ -134,8 +151,11 @@ class DestinationLogit(Scorer):
         self.intercept = torch.nn.Parameter(torch.zeros(()))
         self.term_coefs = torch.nn.Parameter(torch.zeros(terms.out_dim))
         self.size_scale = torch.nn.Parameter(torch.ones(()))
+        self.common_term_coefs: torch.nn.Parameter | None = None
         self.attribute_coefs: torch.nn.Parameter | None = None
         self.interaction_coefs: torch.nn.Parameter | None = None
+        if common_terms is not None:
+            self.common_term_coefs = torch.nn.Parameter(torch.zeros(common_terms.out_dim))
         if attributes is not None or household is not None:
             self.attribute_coefs = torch.nn.Parameter(torch.zeros(user_dim))
             self.interaction_coefs = torch.nn.Parameter(torch.zeros(user_dim, terms.out_dim))
@@ -153,8 +173,13 @@ class DestinationLogit(Scorer):
 
         term_utility = torch.einsum("unf,uf->un", terms, term_coefs)
         size_utility = self.size_scale * self.size(locations.opportunities)
+        utility = term_utility + size_utility + user_constant.unsqueeze(-1)
 
-        return term_utility + size_utility + user_constant.unsqueeze(-1)
+        if self.common_terms is not None and self.common_term_coefs is not None:
+            common_terms = self.common_terms(locations, batch)
+            utility = utility + common_terms @ self.common_term_coefs
+
+        return utility
 
     def _user_attributes(self, batch: UserBatch) -> Tensor:
         """Return ``z_u`` of each user, ``[num_users, num_attributes]``."""

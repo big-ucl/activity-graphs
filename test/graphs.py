@@ -113,7 +113,7 @@ def make_users(
 def loader_of(users: Users, batch_size: int) -> DataLoader:
     """Return a loader over the rows of every user of ``users``, in order."""
     indices = list(range(users.num_users))
-    return DataLoader(UserDataset(users, indices), batch_size=batch_size)
+    return DataLoader(UserDataset(users, indices, random_member_order=False), batch_size=batch_size)
 
 
 def join_users(locations: Locations, users: Users) -> UserBatch:

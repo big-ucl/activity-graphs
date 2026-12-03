@@ -262,7 +262,9 @@ class TestVariant:
 
     @pytest.mark.parametrize(("flag", "suffix"), FEATURE_SUFFIXES.items())
     def test_a_flag_off_its_default_adds_its_suffix(self, cfg, flag, suffix):
-        assert Variant(cfg.models.mlp, InputFeatures(**{flag: False})).name == f"MLP-{suffix}"
+        defaults = dataclasses.asdict(InputFeatures())
+
+        assert Variant(cfg.models.mlp, InputFeatures(**{flag: not defaults[flag]})).name == f"MLP-{suffix}"
 
     def test_every_flag_has_a_suffix(self):
         assert set(FEATURE_SUFFIXES) == {flag.name for flag in dataclasses.fields(InputFeatures)}
@@ -588,6 +590,7 @@ EXPECTED_VARIANTS = {
     "depth_sweep": ["MLP", "GATv2-1", "GATv2-2", "GATv2-4", "GATv2-8"],
     "headline": ["MLP", "GATv2-2", "TwoTower-4", "HomeZoneMF"],
     "demographic_logit": ["Logit", "Logit-nodemo", "MLP-nohome", "MLP", "TwoTower-4"],
+    "logit_reference": ["Logit-noanc", "Logit", "Logit-simple-noanc", "Logit-simple"],
     "home_features": [
         "MLP-nohome",
         "MLP",
@@ -597,12 +600,20 @@ EXPECTED_VARIANTS = {
         "TwoTower-4-nocontig-norail",
     ],
     "household": [
-        "MLP-nohh",
-        "MLP",
+        "ResMLP-2-nohh",
+        "ResMLP-2",
         "TwoTower-4-nohh-nocontig-norail",
         "TwoTower-4-nocontig-norail",
         "Logit-nohh",
         "Logit",
+    ],
+    "household_joint": [
+        "MLP",
+        "MLP-hhvis",
+        "TwoTower-4-nocontig-norail",
+        "TwoTower-4-hhvis-nocontig-norail",
+        "Logit",
+        "Logit-hhvis",
     ],
     "network_hops": ["MLP", "MLP-nonet", "MLP-nohpe"],
     "travel_times": ["MLP", "MLP-nott", "TwoTower-4", "TwoTower-4-nott"],
@@ -662,6 +673,14 @@ class TestExperimentConfigs:
         assert cfg.trainer.overfit_batches > 0
         assert cfg.train.log_train_ranking is True
         assert len(cfg.train.train_seeds) == 1
+
+    def test_the_logit_reference_trains_the_logit_longer_at_a_lower_rate(self, compose_config, cfg):
+        reference_cfg = compose_config("experiment=logit_reference", "data=tts2016")
+
+        assert reference_cfg.models.logit.lr == 3e-3
+        assert reference_cfg.trainer.max_epochs == 150
+        assert cfg.models.logit.lr == 1e-2
+        assert cfg.trainer.max_epochs == cfg.data.max_epochs
 
     def test_the_command_line_overrides_a_sweep(self, compose_config):
         cfg = compose_config("experiment=depth_sweep", "experiment.variants.1.sweep.num_gcn_layers=[3]")
@@ -1477,7 +1496,7 @@ class _SurveyStub(L.LightningDataModule):
         super().__init__()
         self.locations, users = make_survey()
         self.schema = make_schema()
-        self.dataset = UserDataset(users, [0, 1])
+        self.dataset = UserDataset(users, [0, 1], random_member_order=False)
         self.home_coverage = _compute_home_coverage(self.dataset, self.dataset)
 
     def setup(self, stage: str | None = None) -> None:

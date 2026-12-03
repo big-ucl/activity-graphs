@@ -4,3 +4,6 @@ lr: 1e-2
 weight_decay: 0.0
 loss:
   type: multinomial
+
+specification: full
+distance_attributes: [ income_quartile, hh_num_vehicles, age_band ]

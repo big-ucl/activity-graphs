@@ -6,6 +6,7 @@ import lightning as L
 import polars as pl
 from torch.utils.data import DataLoader
 
+from activitygraphs.base import HOUSEHOLD_COLUMN
 from activitygraphs.config import Config
 from activitygraphs.datasets.dataset import UserDataset, read_fingerprint
 from activitygraphs.datasets.locations import Locations
@@ -275,18 +276,22 @@ def _read_splits(
     return (
         locations,
         schema,
-        UserDataset(users, train_idx),
-        UserDataset(users, val_idx),
-        UserDataset(users, test_idx),
+        UserDataset(users, train_idx, random_member_order=True),
+        UserDataset(users, val_idx, random_member_order=False),
+        UserDataset(users, test_idx, random_member_order=False),
     )
 
 
 def _compute_home_coverage(train_dataset: UserDataset, test_dataset: UserDataset) -> pl.DataFrame:
-    """Compute each _test_ user's survey ``user_id``, home node and whether any training user also has a home there."""
+    """Compute each _test_ user's survey ``user_id``, home node and whether any training user also has a home there.
+
+    The frame also holds the household group id of each test user, ``group_id``.
+    """
     train_home_idx = train_dataset.users.home_node.unique().tolist()
 
     return pl.DataFrame({
         "user_idx": test_dataset.user_idx.tolist(),
         "survey_user_id": test_dataset.users.user_ids["user_id"],
         "home_node": test_dataset.users.home_node.tolist(),
+        HOUSEHOLD_COLUMN: test_dataset.users.group_ids.tolist(),
     }).with_columns(home_seen_in_train=pl.col("home_node").is_in(train_home_idx))

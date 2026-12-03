@@ -35,6 +35,7 @@ def line_batch(anchor_nodes: list[list[int]]) -> UserBatch:
         anchor_nodes=torch.tensor(anchor_nodes),
         anchor_status=torch.zeros(num_users, 0, dtype=torch.long),
         household=torch.zeros(num_users, 0),
+        household_visits=torch.zeros(num_users, NUM_NODES),
     )
 
     return UserBatch.join(rows, edgeless_locations(NUM_NODES, LINE_M))
@@ -157,3 +158,33 @@ class TestAnchorGravity:
         gravity = AnchorGravityBaseline(max_users=num_users).fit(users, users, locations)
 
         assert gravity.fitted_params()["gamma_work"] > 1.0
+
+    def test_fewer_visits_of_users_with_an_anchor_do_not_fit_a_detour_decay(self):
+        side, num_users = 6, 4000
+        generator = torch.Generator().manual_seed(0)
+        grid = torch.arange(side, dtype=torch.float)
+        xy = torch.cartesian_prod(grid, grid) * 1000.0
+        distance_m = torch.cdist(xy, xy)
+        num_nodes = side * side
+        home_node = torch.randint(0, num_nodes, (num_users,), generator=generator)
+        work_node = torch.randint(0, num_nodes, (num_users,), generator=generator)
+        has_work = torch.rand(num_users, generator=generator) < 0.5
+
+        utility = -distance_m[home_node] / 1000.0
+        utility[torch.arange(num_users), home_node] = -torch.inf
+        num_visits = torch.where(has_work, 1, 3)
+        visited = torch.zeros(num_users, num_nodes)
+        for user in range(num_users):
+            probs = utility[user].softmax(-1)
+            visit_idx = torch.multinomial(probs, int(num_visits[user]), generator=generator)
+            visited[user, visit_idx] = 1.0
+
+        users = make_users(visited, home_node)
+        anchor_nodes = torch.stack([torch.where(has_work, work_node, -1), torch.full((num_users,), -1)], dim=1)
+        users = dataclasses.replace(users, anchor_nodes=anchor_nodes)
+        locations = edgeless_locations(num_nodes, distance_m)
+
+        params = AnchorGravityBaseline(max_users=num_users).fit(users, users, locations).fitted_params()
+
+        assert params["alpha_work"] < 0.0
+        assert abs(params["delta_log_work"]) < 0.3

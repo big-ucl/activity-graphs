@@ -90,6 +90,7 @@ def make_batch(
         anchor_nodes=torch.full((num_graphs, len(ANCHOR_KINDS)), -1, dtype=torch.long),
         anchor_status=torch.zeros(num_graphs, 0, dtype=torch.long),
         household=torch.zeros(num_graphs, 0),
+        household_visits=torch.zeros(num_graphs, num_nodes),
     )
 
     return UserBatch.join(rows, chain_locations(num_nodes))
@@ -821,6 +822,7 @@ class TestHomePositionalEncoding:
             anchor_nodes=torch.full((1, len(ANCHOR_KINDS)), -1, dtype=torch.long),
             anchor_status=torch.zeros(1, 0, dtype=torch.long),
             household=torch.zeros(1, 0),
+            household_visits=torch.zeros(1, 8),
         )
         batch = UserBatch.join(rows, locations)
         edge_pe = HomeAnchoredPE(8, HOME_PE_MAX_HOPS, network_hops=False)(locations, batch)[0]

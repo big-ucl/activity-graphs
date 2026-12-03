@@ -427,7 +427,9 @@ class TestPerUserMetricSummary:
 
 class TestPairedComparison:
     def test_averages_each_user_over_seeds(self):
-        scores = _average_metric_over_seeds(make_per_user(), PER_USER_METRIC).filter(pl.col("name") == "MLP")
+        scores = _average_metric_over_seeds(make_per_user(), PER_USER_METRIC, "user_idx").filter(
+            pl.col("name") == "MLP"
+        )
         assert scores["r_precision"].to_list() == [0.5, 0.75, 1.0]
 
     def test_mean_difference_is_the_seed_averaged_paired_mean(self):
@@ -457,7 +459,7 @@ class TestPairedComparison:
 class TestDiffSdPerSeed:
     def test_seedless_reference_is_reused_for_every_seed(self):
         # Per-seed mean diffs against the baseline are 1.0/3 (seed 42) and 1.5/3 (seed 43).
-        sd = _diff_sd_per_seed(make_per_user(), "MLP", "Baseline", PER_USER_METRIC)
+        sd = _diff_sd_per_seed(make_per_user(), "MLP", "Baseline", PER_USER_METRIC, "user_idx")
         assert abs(sd - pl.Series([1.0 / 3, 1.5 / 3]).std()) < 1e-12
 
     def test_seeded_reference_is_paired_seed_for_seed(self):
@@ -472,7 +474,7 @@ class TestDiffSdPerSeed:
         )
         per_user = pl.concat([make_per_user(), reference])
 
-        sd = _diff_sd_per_seed(per_user, "MLP", "MLP-ref", PER_USER_METRIC)
+        sd = _diff_sd_per_seed(per_user, "MLP", "MLP-ref", PER_USER_METRIC, "user_idx")
         assert abs(sd - pl.Series([0.1, 0.3]).std()) < 1e-12
 
     def test_seeded_reference_carries_more_spread_than_its_seed_average(self):
@@ -494,9 +496,15 @@ class TestDiffSdPerSeed:
             .with_columns(seed=pl.lit(None, dtype=pl.Int64))
         )
 
-        paired = _diff_sd_per_seed(pl.concat([make_per_user(), seeded_reference]), "MLP", "MLP-ref", PER_USER_METRIC)
+        paired = _diff_sd_per_seed(
+            pl.concat([make_per_user(), seeded_reference]), "MLP", "MLP-ref", PER_USER_METRIC, "user_idx"
+        )
         averaged = _diff_sd_per_seed(
-            pl.concat([make_per_user(), averaged_reference], how="diagonal"), "MLP", "MLP-ref", PER_USER_METRIC
+            pl.concat([make_per_user(), averaged_reference], how="diagonal"),
+            "MLP",
+            "MLP-ref",
+            PER_USER_METRIC,
+            "user_idx",
         )
 
         assert paired == pytest.approx(pl.Series([0.1, 0.3]).std())
@@ -505,12 +513,12 @@ class TestDiffSdPerSeed:
 
     def test_single_seed_gives_nan_not_none(self):
         per_user = make_per_user().filter(pl.col("seed") != 43)
-        assert math.isnan(_diff_sd_per_seed(per_user, "MLP", "Baseline", PER_USER_METRIC))
+        assert math.isnan(_diff_sd_per_seed(per_user, "MLP", "Baseline", PER_USER_METRIC, "user_idx"))
 
     def test_reported_alongside_the_paired_comparison(self):
         row = paired_comparison(make_per_user(), "Baseline", PER_USER_METRIC, n_bootstrap=200).to_dicts()[0]
         assert row["per_seed_sd"] == pytest.approx(
-            _diff_sd_per_seed(make_per_user(), "MLP", "Baseline", PER_USER_METRIC)
+            _diff_sd_per_seed(make_per_user(), "MLP", "Baseline", PER_USER_METRIC, "user_idx")
         )
 
 

@@ -20,7 +20,14 @@ import polars as pl
 import torch
 from scipy.stats import rankdata, wilcoxon
 
-from activitygraphs.base import FITTED_PARAM_STAGE, HOME_DISTANCE_STAGE, PER_USER_STAGE, SCORE_VECTOR_STAGE
+from activitygraphs.base import (
+    FITTED_PARAM_STAGE,
+    HOME_DISTANCE_STAGE,
+    HOUSEHOLD_COLUMN,
+    HOUSEHOLD_VISITS_SUFFIX,
+    PER_USER_STAGE,
+    SCORE_VECTOR_STAGE,
+)
 from activitygraphs.config import AnalysisConfig
 from activitygraphs.runs import (
     DISTANCES_FILE,
@@ -68,6 +75,10 @@ PER_POSITIVE_NODE_COLUMN = "pos_node"
 HOME_NODE_COLUMN = "home_node"
 
 METRES_PER_KM = 1000.0
+
+# Per-user list column containing the log-probability of each positive, under the softmax of the scores over the
+# non-home nodes.
+POSITIVE_LOG_PROB_COLUMN = "pos_log_prob"
 
 # Users per within-band AUC pass. The comparison holds a ``[n_positives, n_nodes]`` mask per chunk, so chunking keeps
 # a full test split out of memory.
@@ -242,20 +253,31 @@ def paired_comparison(
     metric: str,
     n_bootstrap: int = 10_000,
     seed: int = 0,
+    unit_column: str = "user_idx",
 ) -> pl.DataFrame:
-    """Comparison of every model against ``reference``, paired up by user.
+    """Comparison of every model against ``reference``, paired up by user or by the unit of ``unit_column``.
 
-    Pairs by ``user_idx`` after averaging over seeds. For each model, reports the paired mean difference between its score and
+    Pairs by ``unit_column`` after averaging over seeds. For each model, reports the paired mean difference between its score and
     the reference model. Also reports confidence interval of difference (bootstrap over users) and a
     Wilcoxon signed-rank p-value (test to compare mean of two paired samples).
 
+    Args:
+        per_user_results: Frame of one row per model, seed and unit, holding ``metric``.
+        reference_model: Name of the model every other model is compared against.
+        metric: Column of the compared metric.
+        n_bootstrap: Number of bootstrap draws of the confidence interval.
+        seed: Seed of the bootstrap draws.
+        unit_column: Column of the unit the models are paired by: ``user_idx``, or ``HOUSEHOLD_COLUMN`` for a frame
+            with one row per household.
+
     Returns:
         Frame of ``name, n_users, mean_diff, ci_lo, ci_hi, wilcoxon_p, per_seed_sd``, sorted by ``mean_diff`` (desc).
+        ``n_users`` counts the paired units.
     """
-    scores = _average_metric_over_seeds(per_user_results, metric)
+    scores = _average_metric_over_seeds(per_user_results, metric, unit_column)
     model_names = [n for n in scores["name"].unique().sort() if n != reference_model]
 
-    reference_scores = scores.filter(pl.col("name") == reference_model).select("user_idx", ref_value=metric)
+    reference_scores = scores.filter(pl.col("name") == reference_model).select(unit_column, ref_value=metric)
     if reference_scores.is_empty():
         raise KeyError(f"Reference model {reference_model!r} not found in the per-user frame")
 
@@ -266,14 +288,14 @@ def paired_comparison(
         paired_scores = (
             scores
             .filter(pl.col("name") == model_name)
-            .select("user_idx", value=metric)
-            .join(reference_scores, on="user_idx")
+            .select(unit_column, value=metric)
+            .join(reference_scores, on=unit_column)
         )
 
         difference = paired_scores["value"].to_numpy() - paired_scores["ref_value"].to_numpy()
         ci_lo, ci_hi = _bootstrap_ci(difference, rng, n_bootstrap)
         wilcoxon_p = float(wilcoxon(difference).pvalue) if np.any(difference != 0.0) else 1.0
-        sd_per_seed = _diff_sd_per_seed(per_user_results, model_name, reference_model, metric)
+        sd_per_seed = _diff_sd_per_seed(per_user_results, model_name, reference_model, metric, unit_column)
 
         rows.append({
             "name": model_name,
@@ -409,20 +431,66 @@ def paired_comparison_by_home_coverage(
     )
 
 
-def _average_metric_over_seeds(per_user: pl.DataFrame, metric: str) -> pl.DataFrame:
+def paired_comparison_of_arms(
+    per_unit_results: pl.DataFrame,
+    suffix: str,
+    metric: str,
+    unit_column: str,
+    n_bootstrap: int = 10_000,
+    seed: int = 0,
+) -> pl.DataFrame:
+    """Comparison of every model whose name holds the part ``suffix`` against the same model without it.
+
+    The model without ``suffix`` is the name with that part dropped. A model whose counterpart is not in the frame is
+    left out.
+
+    Args:
+        per_unit_results: Frame of one row per model, seed and unit, holding ``metric``.
+        suffix: The part of the name, between hyphens, that marks the compared arm.
+        metric: Column of the compared metric.
+        unit_column: Column of the unit the models are paired by, as in ``paired_comparison``.
+        n_bootstrap: Number of bootstrap draws of the confidence interval.
+        seed: Seed of the bootstrap draws.
+
+    Returns:
+        Frame of ``reference, name, n_users, mean_diff, ci_lo, ci_hi, wilcoxon_p, per_seed_sd``, one row per compared
+        model, as ``paired_comparison`` returns. Empty when no model holds ``suffix``.
+    """
+    names = per_unit_results["name"].unique().sort().to_list()
+    comparisons = []
+
+    for name in names:
+        name_parts = name.split("-")
+        if suffix not in name_parts:
+            continue
+        reference = "-".join(part for part in name_parts if part != suffix)
+        if reference not in names:
+            continue
+
+        arms = per_unit_results.filter(pl.col("name").is_in([name, reference]))
+        comparison = paired_comparison(arms, reference, metric, n_bootstrap, seed, unit_column)
+        comparisons.append(comparison.with_columns(reference=pl.lit(reference)))
+
+    if not comparisons:
+        return pl.DataFrame()
+
+    return pl.concat(comparisons).select("reference", pl.all().exclude("reference"))
+
+
+def _average_metric_over_seeds(per_user: pl.DataFrame, metric: str, unit_column: str) -> pl.DataFrame:
     """Average the per-user metrics over that model's training seeds.
 
     Avoids inflating the apparent sample size of users (duplicated across seeds).
 
     Returns:
-        Frame of ``name, user_idx, <metric>`` with one row per model and user.
+        Frame of ``name, <unit_column>, <metric>`` with one row per model and unit.
     """
     return (
         per_user
         .filter(pl.col("stage") == PER_USER_STAGE)
-        .group_by("name", "user_idx")
+        .group_by("name", unit_column)
         .agg(pl.col(metric).mean())
-        .sort("name", "user_idx")
+        .sort("name", unit_column)
     )
 
 
@@ -437,27 +505,29 @@ def _bootstrap_ci(differences: np.ndarray, rng: np.random.Generator, n_bootstrap
     return float(np.quantile(means, alpha / 2)), float(np.quantile(means, 1 - alpha / 2))
 
 
-def _diff_sd_per_seed(per_user_results: pl.DataFrame, model_name: str, reference_model: str, metric: str) -> float:
+def _diff_sd_per_seed(
+    per_user_results: pl.DataFrame, model_name: str, reference_model: str, metric: str, unit_column: str
+) -> float:
     """SD across seeds of the per-seed mean paired difference of ``model_name`` against ``reference_model``.
 
-    Differences are paired by user within a seed. Users are matched across seeds by user_idx. If reference model has
-    several seeds, the seeds are matched between the reference and the comparison model.
+    Differences are paired by user within a seed. Users are matched across seeds by ``unit_column``. If reference
+    model has several seeds, the seeds are matched between the reference and the comparison model.
 
     Returns:
         SD over seeds, or NaN when fewer than two seeds are shared.
     """
     rows = per_user_results.filter(pl.col("stage") == PER_USER_STAGE)
-    model_scores = rows.filter(pl.col("name") == model_name).select("seed", "user_idx", value=metric)
-    reference_scores = rows.filter(pl.col("name") == reference_model).select("seed", "user_idx", ref_value=metric)
+    model_scores = rows.filter(pl.col("name") == model_name).select("seed", unit_column, value=metric)
+    reference_scores = rows.filter(pl.col("name") == reference_model).select("seed", unit_column, ref_value=metric)
 
     model_seeds = set(model_scores["seed"].drop_nulls())
     shared_seeds = model_seeds & set(reference_scores["seed"].drop_nulls())
 
     if shared_seeds:
-        paired_scores = model_scores.join(reference_scores, on=["seed", "user_idx"])
+        paired_scores = model_scores.join(reference_scores, on=["seed", unit_column])
     else:
-        reference_means = reference_scores.group_by("user_idx").agg(pl.col("ref_value").mean())
-        paired_scores = model_scores.join(reference_means, on="user_idx")
+        reference_means = reference_scores.group_by(unit_column).agg(pl.col("ref_value").mean())
+        paired_scores = model_scores.join(reference_means, on=unit_column)
 
     sd_per_seed = (
         paired_scores.group_by("seed").agg(mean_diff=(pl.col("value") - pl.col("ref_value")).mean())["mean_diff"].std()
@@ -948,36 +1018,43 @@ def per_user_log_score(per_user_results: pl.DataFrame, score_vectors: pl.DataFra
     Returns:
         Frame of ``name, stage, seed, user_idx, log_score``, one row per model, seed and user with a positive.
     """
-    per_user = per_user_results.filter(pl.col("stage") == PER_USER_STAGE)
-    rows = []
+    positive_log_probs = _positive_log_probs(per_user_results, score_vectors)
 
-    for name, seed in score_vectors.select("name", "seed").unique().sort("name", "seed").iter_rows():
-        model_rows = _model_seed_rows(per_user, name, seed).join(
-            _model_seed_rows(score_vectors, name, seed).select("user_idx", "scores"), on="user_idx"
-        )
-        positives = model_rows[PER_POSITIVE_NODE_COLUMN].to_list()
-        home_nodes = model_rows[HOME_NODE_COLUMN].to_numpy()
-        log_scores = np.empty(model_rows.height)
+    return positive_log_probs.select(
+        "name", "stage", "seed", "user_idx", log_score=pl.col(POSITIVE_LOG_PROB_COLUMN).list.mean()
+    )
 
-        for start in range(0, model_rows.height, USER_CHUNK):
-            chunk = slice(start, start + USER_CHUNK)
-            scores = torch.tensor(model_rows["scores"][chunk].to_list(), dtype=torch.float64)
-            is_home = torch.nn.functional.one_hot(torch.from_numpy(home_nodes[chunk]), scores.shape[1]).bool()
-            log_probs = scores.masked_fill(is_home, float("-inf")).log_softmax(dim=1).numpy()
-            for row, user_positives in enumerate(positives[chunk]):
-                log_scores[start + row] = log_probs[row, list(user_positives)].mean()
 
-        rows.append(
-            pl.DataFrame({
-                "name": pl.Series([name] * model_rows.height, dtype=pl.String),
-                "stage": pl.Series([PER_USER_STAGE] * model_rows.height, dtype=pl.String),
-                "seed": pl.Series([seed] * model_rows.height, dtype=pl.Int64),
-                "user_idx": model_rows["user_idx"],
-                "log_score": log_scores,
-            })
-        )
+def household_log_score(per_user_results: pl.DataFrame, score_vectors: pl.DataFrame) -> pl.DataFrame:
+    """Each household's joint log-score: the sum of the log-probabilities of every visit of every member.
 
-    return pl.concat(rows)
+    The log-probability of a visit is the one of ``per_user_log_score``, ``log softmax(s)_n`` over every node but the
+    member's home. A member without a positive adds nothing.
+
+    Args:
+        per_user_results: Per-user results frame from ``read_report_run``, with the household of each user in
+            ``HOUSEHOLD_COLUMN``.
+        score_vectors: Per-user score vectors from ``read_score_vectors``.
+
+    Returns:
+        Frame of ``name, stage, seed, group_id, log_score``, one row per model, seed and household with a member with
+        a positive.
+    """
+    positive_log_probs = _positive_log_probs(per_user_results, score_vectors)
+    user_log_scores = positive_log_probs.select(
+        "name", "stage", "seed", "user_idx", log_score=pl.col(POSITIVE_LOG_PROB_COLUMN).list.sum()
+    )
+    households = (
+        per_user_results.filter(pl.col("stage") == PER_USER_STAGE).select("user_idx", HOUSEHOLD_COLUMN).unique()
+    )
+
+    return (
+        user_log_scores
+        .join(households, on="user_idx")
+        .group_by("name", "stage", "seed", HOUSEHOLD_COLUMN)
+        .agg(pl.col("log_score").sum())
+        .sort("name", "seed", HOUSEHOLD_COLUMN)
+    )
 
 
 def paired_within_band_auc(
@@ -1156,6 +1233,49 @@ def _paired_by_distance_band(
     ]
 
     return pl.concat(comparisons).select("band", pl.all().exclude("band"))
+
+
+def _positive_log_probs(per_user_results: pl.DataFrame, score_vectors: pl.DataFrame) -> pl.DataFrame:
+    """Return the log-probability of each positive of each user, in the softmax of the scores over the non-home nodes.
+
+    Args:
+        per_user_results: Per-user results frame from ``read_report_run``.
+        score_vectors: Per-user score vectors from ``read_score_vectors``.
+
+    Returns:
+        Frame of ``name, stage, seed, user_idx, pos_log_prob``, one row per model, seed and user with a positive.
+        ``pos_log_prob`` lists the log-probability of each positive of the user, in the order of ``pos_node``.
+    """
+    per_user = per_user_results.filter(pl.col("stage") == PER_USER_STAGE)
+    rows = []
+
+    for name, seed in score_vectors.select("name", "seed").unique().sort("name", "seed").iter_rows():
+        model_rows = _model_seed_rows(per_user, name, seed).join(
+            _model_seed_rows(score_vectors, name, seed).select("user_idx", "scores"), on="user_idx"
+        )
+        positives = model_rows[PER_POSITIVE_NODE_COLUMN].to_list()
+        home_nodes = model_rows[HOME_NODE_COLUMN].to_numpy()
+        user_log_probs = []
+
+        for start in range(0, model_rows.height, USER_CHUNK):
+            chunk = slice(start, start + USER_CHUNK)
+            scores = torch.tensor(model_rows["scores"][chunk].to_list(), dtype=torch.float64)
+            is_home = torch.nn.functional.one_hot(torch.from_numpy(home_nodes[chunk]), scores.shape[1]).bool()
+            log_probs = scores.masked_fill(is_home, float("-inf")).log_softmax(dim=1).numpy()
+            for row, user_positives in enumerate(positives[chunk]):
+                user_log_probs.append(log_probs[row, list(user_positives)].tolist())
+
+        rows.append(
+            pl.DataFrame({
+                "name": pl.Series([name] * model_rows.height, dtype=pl.String),
+                "stage": pl.Series([PER_USER_STAGE] * model_rows.height, dtype=pl.String),
+                "seed": pl.Series([seed] * model_rows.height, dtype=pl.Int64),
+                "user_idx": model_rows["user_idx"],
+                POSITIVE_LOG_PROB_COLUMN: pl.Series(user_log_probs, dtype=pl.List(pl.Float64)),
+            })
+        )
+
+    return pl.concat(rows)
 
 
 # =========================================
@@ -1430,6 +1550,25 @@ def print_report(
 
             print(f"\n-- paired per-user log-score, vs {reference} --")
             print(paired_comparison(log_scores, reference, "log_score"))
+
+            household_scores = household_log_score(per_user, scores)
+            print("\n-- household log-score (sum of the log-probabilities of the members' visits), avg over seeds --")
+            print(per_user_metric_summary(household_scores, "log_score").rename({"n_users": "n_households"}))
+
+            print(f"\n-- paired household log-score, vs {reference} --")
+            household_comparison = paired_comparison(
+                household_scores, reference, "log_score", unit_column=HOUSEHOLD_COLUMN
+            )
+            print(household_comparison.rename({"n_users": "n_households"}))
+
+            arm_comparison = paired_comparison_of_arms(
+                household_scores, HOUSEHOLD_VISITS_SUFFIX, "log_score", HOUSEHOLD_COLUMN
+            )
+            if not arm_comparison.is_empty():
+                print(
+                    f"\n-- paired household log-score, each -{HOUSEHOLD_VISITS_SUFFIX} variant vs the one without it --"
+                )
+                print(arm_comparison.rename({"n_users": "n_households"}))
 
             if has_popularity_model:
                 print("\n-- model health checks --")

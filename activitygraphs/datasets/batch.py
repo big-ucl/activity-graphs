@@ -27,6 +27,8 @@ class UserRows(NamedTuple):
             ``num_users`` collated.
         anchor_status: Anchor status codes, int64, ``[num_anchor_status]``, or with a leading ``num_users`` collated.
         household: Household composition, ``[num_household]``, or with a leading ``num_users`` collated.
+        household_visits: For each node, the number of earlier members of the user's household who visited the node,
+            ``[num_nodes]``, or ``[num_users, num_nodes]`` collated.
     """
 
     user_idx: Tensor
@@ -37,6 +39,7 @@ class UserRows(NamedTuple):
     anchor_nodes: Tensor
     anchor_status: Tensor
     household: Tensor
+    household_visits: Tensor
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,8 @@ class UserBatch:
             ``[num_users, num_anchor_kinds]``.
         anchor_status: Anchor status codes of each user, int64, ``[num_users, num_anchor_status]``.
         household: Household composition of each user, as fed to the model, ``[num_users, num_household]``.
+        household_visits: For each user and node, the number of earlier members of the user's household who visited
+            the node, ``[num_users, num_nodes]``.
         has_anchor: Whether each user has an anchor of each kind, bool, ``[num_users, num_anchor_kinds]``.
         anchor_distance: Distance from each anchor of the user to each node, as fed to the model, 0 where the user
             has no anchor of that kind, ``[num_users, num_anchor_kinds, num_nodes]``.
@@ -87,6 +92,7 @@ class UserBatch:
     anchor_nodes: Tensor
     anchor_status: Tensor
     household: Tensor
+    household_visits: Tensor
     has_anchor: Tensor
     anchor_distance: Tensor
     anchor_distance_m: Tensor
@@ -127,6 +133,7 @@ class UserBatch:
             anchor_nodes=rows.anchor_nodes,
             anchor_status=rows.anchor_status,
             household=rows.household,
+            household_visits=rows.household_visits,
             has_anchor=has_anchor,
             anchor_distance=anchor_distance,
             anchor_distance_m=anchor_distance_m,

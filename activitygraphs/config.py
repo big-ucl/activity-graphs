@@ -572,6 +572,26 @@ class TwoTowerConfig(GATConfig):
 
 
 @dataclass
+class LogitConfig(ModelConfig):
+    """Config for the destination choice logit (``DestinationLogit``).
+
+    Attributes:
+        specification: The terms of the utility and the user attributes crossed with them. ``full`` crosses every
+            term with every user attribute. Its terms are the location features, the accessibility features, the
+            Tanner terms of the distance from home, the travel times from home and the anchor terms, each kept by
+            its input flag. ``simple`` crosses only the Tanner terms of the distance from home, and only with the
+            attributes of ``distance_attributes``. Its other terms are the travel times from home and the anchor
+            terms, each with one coefficient for every user. It has no location or accessibility feature. Both add
+            the composite log size of each node.
+        distance_attributes: Names of the user attributes crossed with the Tanner terms by the ``simple``
+            specification, each a column of the user attribute schema.
+    """
+
+    specification: Literal["full", "simple"]
+    distance_attributes: list[str]
+
+
+@dataclass
 class HomeZoneMFConfig(ModelConfig):
     """Config for the home-zone matrix factorisation (``HomeZoneMFBaseline``).
 

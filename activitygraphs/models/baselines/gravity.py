@@ -147,9 +147,11 @@ class AnchorGravityBaseline(FittedScorer):
     """``GravityBaseline`` with the anchor indicator and the detour through the node, for each kind of ``OWN_ANCHOR_KINDS``.
 
     ``logit P(y = 1 | u, n) = alpha + logit(p_n) - beta_log * log(d / d0) - beta_lin * d / d0
-    + sum_k (gamma_k * a_kn - delta_log_k * log(1 + t_kn / d0) - delta_lin_k * t_kn / d0)``. ``d`` is the distance from
-    home, ``a_kn`` is 1 if ``n`` is the user's anchor of kind ``k``, and ``t_kn = d(home, n) + d(n, anchor) - d(home,
-    anchor)`` is the detour through ``n``. The anchor terms are 0 for a user with no anchor of kind ``k``. The
+    + sum_k (alpha_k + gamma_k * a_kn - delta_log_k * log(1 + t_kn / d0) - delta_lin_k * t_kn / d0)``. ``d`` is the
+    distance from home, ``a_kn`` is 1 if ``n`` is the user's anchor of kind ``k``, and ``t_kn = d(home, n) + d(n,
+    anchor) - d(home, anchor)`` is the detour through ``n``. The anchor terms are 0 for a user with no anchor of kind
+    ``k``. ``alpha_k`` shifts every node of a user with an anchor of kind ``k`` by the same amount, so the detour terms
+    are not fitted to the number of visits of those users. The
     coefficients are fitted by maximum likelihood on every (user, non-home node) pair of at most ``max_users`` training
     users, drawn at random.
 
@@ -197,7 +199,7 @@ class AnchorGravityBaseline(FittedScorer):
         """Return the fitted coefficients, named after ``_anchor_gravity_features``, and ``d0_m``."""
         names = ["alpha", "beta_log", "beta_lin"]
         for kind in OWN_ANCHOR_KINDS:
-            names += [f"gamma_{kind}", f"delta_log_{kind}", f"delta_lin_{kind}"]
+            names += [f"alpha_{kind}", f"gamma_{kind}", f"delta_log_{kind}", f"delta_lin_{kind}"]
 
         params = dict(zip(names, self.coefficients.tolist(), strict=True))
         return params | {"d0_m": self.d0}
@@ -762,8 +764,8 @@ def _anchor_gravity_features(
 ) -> torch.Tensor:
     """Return the features of ``AnchorGravityBaseline`` for every user and node.
 
-    The features are: 1, ``-log(d / d0)``, ``-d / d0``, then for each kind of anchor, the anchor indicator,
-    ``-log(1 + t / d0)`` and ``-t / d0``, with ``t`` the detour through the node.
+    The features are: 1, ``-log(d / d0)``, ``-d / d0``, then for each kind of anchor, whether the user has an anchor of
+    that kind, the anchor indicator, ``-log(1 + t / d0)`` and ``-t / d0``, with ``t`` the detour through the node.
 
     Args:
         home_distance_m: Distance in metres from home to each node, ``[num_users, num_nodes]``.
@@ -774,7 +776,7 @@ def _anchor_gravity_features(
         d0: Distance scale in metres.
 
     Returns:
-        Features, ``[num_users, num_nodes, 3 + 3 * num_anchor_kinds]``.
+        Features, ``[num_users, num_nodes, 3 + 4 * num_anchor_kinds]``.
     """
     relative_distance = _clamp_distances(home_distance_m) / d0
     columns = [torch.ones_like(relative_distance), -relative_distance.log(), -relative_distance]
@@ -786,7 +788,8 @@ def _anchor_gravity_features(
         is_anchor = (anchor_nodes[:, kind : kind + 1] == node_idx).to(home_distance_m.dtype) * mask
         detour_m = home_distance_m + anchor_distance_m[:, kind].float() - home_anchor_m[:, kind : kind + 1]
         relative_detour = detour_m.clamp(min=0.0) / d0
-        columns += [is_anchor, -torch.log1p(relative_detour) * mask, -relative_detour * mask]
+        columns += [mask.expand_as(relative_distance), is_anchor, -torch.log1p(relative_detour) * mask]
+        columns += [-relative_detour * mask]
 
     return torch.stack(columns, dim=-1)
 

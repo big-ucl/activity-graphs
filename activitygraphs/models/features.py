@@ -42,6 +42,9 @@ class InputFeatures:
         use_household: Give the model each user's household: the number of workers and of students of the household,
             and for each node its distance, detour and travel times from the usual places of work and study of the
             other members.
+        use_household_visits: Give the model, for each node, the number of earlier members of the user's household who
+            visited the node. The members are ordered at random in training, and by dataset index in validation and
+            testing.
         use_contiguity_edges: Pass messages over the contiguity edges. Ignored for models without message passing.
             Other uses (RWPE, home-anchored PE, evaluation, ...) still read the contiguity edges.
         use_rail_edges: Pass messages over the rail edges. Ignored for models without message passing.
@@ -61,6 +64,7 @@ class InputFeatures:
     use_home_features: bool = True
     use_anchors: bool = True
     use_household: bool = True
+    use_household_visits: bool = False
     use_contiguity_edges: bool = True
     use_rail_edges: bool = True
     use_rail_pairs: bool = True
@@ -297,6 +301,19 @@ class HouseholdComposition(FeatureSource):
         return batch.household.unsqueeze(1).expand(-1, batch.num_nodes, -1)
 
 
+class HouseholdVisits(FeatureSource):
+    """Extracts the visits of the earlier members of the user's household, ``batch.household_visits``.
+
+    The column holds, for each node, the number of earlier members of the household who visited the node.
+    """
+
+    out_dim = 1
+
+    def forward(self, locations: Locations, batch: UserBatch) -> Tensor:
+        """Return the visits of the earlier members at every node of every user, ``[num_users, num_nodes, 1]``."""
+        return batch.household_visits.to(locations.x.dtype).unsqueeze(-1)
+
+
 class AnchorPairs(FeatureSource):
     """Encodes each node's relation to each anchor of the user, for each kind of anchor of ``kinds`` in turn.
 
@@ -478,8 +495,10 @@ def build_feature_encoder(
       5. demographics,
       6. distance from home,
       7. travel times from home,
-      8. anchor statuses then the relation of each node to each anchor, and
-      9. household composition then the relation of each node to each anchor of the other members of the household.
+      8. anchor statuses then the relation of each node to each anchor,
+      9. household composition then the relation of each node to each anchor of the other members of the
+         household, and
+      10. the visits of the earlier members of the household.
 
     Args:
         features: The input features to encode.
@@ -509,6 +528,8 @@ def build_feature_encoder(
     if features.use_household:
         sources.append(HouseholdComposition(schema.household))
         sources.append(AnchorPairs(HOUSEHOLD_ANCHOR_KINDS, schema.travel_times))
+    if features.use_household_visits:
+        sources.append(HouseholdVisits())
 
     return FeatureEncoder(sources)
 

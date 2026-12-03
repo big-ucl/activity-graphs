@@ -409,7 +409,7 @@ def test_the_cache_carries_the_survey_ids_and_the_fingerprint(tmp_path):
 
 def test_an_item_carries_the_rows_of_one_user(tmp_path):
     _, users, _ = build_survey("cmap", tmp_path)
-    item = UserDataset(users, [5, 3])[1]
+    item = UserDataset(users, [5, 3], random_member_order=False)[1]
 
     assert item.user_idx == 3
     assert item.home_node == users.home_node[3]

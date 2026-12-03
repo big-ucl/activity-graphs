@@ -1,0 +1,23 @@
+# @package _global_
+# The two reference logits, each with and without the anchors of each user, beside the baselines: the full logit,
+# whose terms are each crossed with every user attribute, trained to convergence, and the simple logit, whose
+# attributes cross the distance terms alone. Every model trains with the multinomial loss.
+experiment:
+  name: logit_reference
+  variants:
+    - { model: logit, features: { use_anchors: false } }
+    - { model: logit }
+    - { model: logit, set: { specification: simple }, features: { use_anchors: false } }
+    - { model: logit, set: { specification: simple } }
+
+models:
+  logit:
+    lr: 3e-3
+
+trainer:
+  max_epochs: 150
+
+train:
+  train_seeds: [ 42 ]
+  loss:
+    type: multinomial

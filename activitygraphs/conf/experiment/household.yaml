@@ -1,11 +1,11 @@
 # @package _global_
-# The MLP, the two-tower model with no edges and the destination choice logit, each with and without the household of
+# The ResMLP, the two-tower model with no edges and the destination choice logit, each with and without the household of
 # each user, beside the baselines. Every model reads the anchors and trains with the multinomial loss.
 experiment:
   name: household
   variants:
-    - { model: mlp, features: { use_household: false } }
-    - { model: mlp }
+    - { model: res_mlp, features: { use_household: false } }
+    - { model: res_mlp }
     - { model: two_tower, features: { use_household: false, use_contiguity_edges: false, use_rail_edges: false } }
     - { model: two_tower, features: { use_contiguity_edges: false, use_rail_edges: false } }
     - { model: logit, features: { use_household: false } }

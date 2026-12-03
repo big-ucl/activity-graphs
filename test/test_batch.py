@@ -40,12 +40,12 @@ def make_two_users():
 
 def join_two_users() -> UserBatch:
     locations = make_path_locations()
-    rows = next(iter(DataLoader(UserDataset(make_two_users(), [7, 4]), batch_size=2)))
+    rows = next(iter(DataLoader(UserDataset(make_two_users(), [7, 4], random_member_order=False), batch_size=2)))
     return UserBatch.join(rows, locations)
 
 
 def test_an_item_holds_the_rows_of_one_user():
-    item = UserDataset(make_two_users(), [7, 4])[1]
+    item = UserDataset(make_two_users(), [7, 4], random_member_order=False)[1]
 
     assert item.user_idx == 4
     assert item.home_node == 0
@@ -55,7 +55,7 @@ def test_an_item_holds_the_rows_of_one_user():
 
 
 def test_the_split_holds_its_users_in_the_order_of_the_indices():
-    split = UserDataset(make_two_users(), [7, 4])
+    split = UserDataset(make_two_users(), [7, 4], random_member_order=False)
 
     assert split.user_idx.tolist() == [7, 4]
     assert split.users.home_node.tolist() == [2, 0]

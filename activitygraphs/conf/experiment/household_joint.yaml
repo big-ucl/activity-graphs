@@ -1,0 +1,17 @@
+# @package _global_
+# The MLP, the two-tower model with no edges and the destination choice logit, each without and with the visits of the
+# earlier members of each user's household, beside the baselines. Every model reads the anchors and the household, and
+# trains with the multinomial loss.
+experiment:
+  name: household_joint
+  variants:
+    - { model: mlp }
+    - { model: mlp, features: { use_household_visits: true } }
+    - { model: two_tower, features: { use_contiguity_edges: false, use_rail_edges: false } }
+    - { model: two_tower, features: { use_household_visits: true, use_contiguity_edges: false, use_rail_edges: false } }
+    - { model: logit }
+    - { model: logit, features: { use_household_visits: true } }
+
+train:
+  loss:
+    type: multinomial
